@@ -30,5 +30,9 @@ pnpm-debug.log*
 pnpm-lock.yaml.bak
 
 # Local Claude Code state
-.claude/
-.vercel
+# Local Claude Code state; committed cloud setup is portable.
+.claude/*
+!.claude/settings.json
+!.claude/cloud-setup.sh
+!.claude/session-start.sh
+
