@@ -91,7 +91,6 @@ export function countPauses(words: TimedWord[], minGapMs: number): number {
 
 const FILLERS = new Set([
   "uh", "um", "umm", "uhh", "er", "erm", "ah",
-  "like", // contextual; only counted as filler when stand-alone (heuristic only)
 ]);
 
 function normaliseToken(raw: string): string {
@@ -180,23 +179,29 @@ export function alignNeedlemanWunsch(
   const m = transcriptTokens.length;
   if (n === 0 || m === 0) return [];
 
-  // Use a flat Int32Array for the DP grid. Score range is bounded by
-  // (n+m) * MATCH < 2^31 for any realistic speech, so int math is safe.
-  const dp = new Int32Array((n + 1) * (m + 1));
+  // Keep exact scoring/tie behavior, but only retain byte-sized traceback
+  // directions. Two score rows reduce a 9k-word take from 324MB to 81MB.
+  const cells = (n + 1) * (m + 1);
+  if (cells > 100_000_000) {
+    throw new RangeError("This script and transcript are too large to compare safely. Practice a shorter section.");
+  }
+  const directions = new Uint8Array(cells);
   const stride = m + 1;
-  // Initialize edges with gap penalty.
-  for (let i = 0; i <= n; i++) dp[i * stride] = i * GAP;
-  for (let j = 0; j <= m; j++) dp[j] = j * GAP;
-
+  let previous = new Int32Array(stride);
+  let current = new Int32Array(stride);
+  for (let j = 0; j <= m; j++) previous[j] = j * GAP;
   for (let i = 1; i <= n; i++) {
+    current[0] = i * GAP;
     const sTok = scriptTokens[i - 1].token;
     for (let j = 1; j <= m; j++) {
-      const tTok = transcriptTokens[j - 1].token;
-      const diag = dp[(i - 1) * stride + (j - 1)] + score(sTok, tTok);
-      const up = dp[(i - 1) * stride + j] + GAP;
-      const left = dp[i * stride + (j - 1)] + GAP;
-      dp[i * stride + j] = Math.max(diag, up, left);
+      const diag = previous[j - 1] + score(sTok, transcriptTokens[j - 1].token);
+      const up = previous[j] + GAP;
+      const left = current[j - 1] + GAP;
+      const best = Math.max(diag, up, left);
+      current[j] = best;
+      directions[i * stride + j] = best === diag ? 0 : best === up ? 1 : 2;
     }
+    [previous, current] = [current, previous];
   }
 
   // Traceback.
@@ -204,15 +209,11 @@ export function alignNeedlemanWunsch(
   let i = n;
   let j = m;
   while (i > 0 && j > 0) {
-    const here = dp[i * stride + j];
-    const sTok = scriptTokens[i - 1].token;
-    const tTok = transcriptTokens[j - 1].token;
-    const diag = dp[(i - 1) * stride + (j - 1)] + score(sTok, tTok);
-    const up = dp[(i - 1) * stride + j] + GAP;
-    if (here === diag) {
+    const direction = directions[i * stride + j];
+    if (direction === 0) {
       pairs.push({ s: i - 1, t: j - 1 });
       i--; j--;
-    } else if (here === up) {
+    } else if (direction === 1) {
       pairs.push({ s: i - 1, t: null });
       i--;
     } else {

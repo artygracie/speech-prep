@@ -1,0 +1,36 @@
+{
+  "measuredAt": "2026-11-02T19:20:39.317Z",
+  "fixture": "public/demo/example.mp3",
+  "provenance": "synthesized public demo audio",
+  "scope": "direct production transcription, measurement and coaching functions; excludes upload, hosted queue, client audio analysis and network render",
+  "limitations": "Three diagnostic runs, not a p95 or human quality benchmark.",
+  "runs": [
+    {
+      "metricsMs": 848,
+      "completeMs": 3172,
+      "wordCount": 56,
+      "fillerCount": 2,
+      "origin": "coach",
+      "model": "claude-sonnet-4-6",
+      "outputTokens": 64
+    },
+    {
+      "metricsMs": 524,
+      "completeMs": 2454,
+      "wordCount": 56,
+      "fillerCount": 2,
+      "origin": "coach",
+      "model": "claude-sonnet-4-6",
+      "outputTokens": 56
+    },
+    {
+      "metricsMs": 551,
+      "completeMs": 2381,
+      "wordCount": 56,
+      "fillerCount": 2,
+      "origin": "coach",
+      "model": "claude-sonnet-4-6",
+      "outputTokens": 58
+    }
+  ]
+}

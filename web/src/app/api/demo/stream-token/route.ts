@@ -1,15 +1,5 @@
-// Short-lived Deepgram token for the demo's live transcript.
-//
-// Mirrors the authed `deepgram-token` edge function exactly, minus the
-// Supabase JWT requirement, which the anonymous demo cannot satisfy. Our
-// long-lived key never leaves the server; the browser gets a grant that
-// dies in 60 seconds and can only be used to stream audio.
-//
-// Spend exposure is bounded three ways: the 60s TTL, the same per-IP burst
-// limit and global daily cap as /api/demo/report, and the fact that a grant
-// can't be used for anything but /v1/listen.
-
-import { allowIp, clientIp, withinGlobalDailyCap } from "@/lib/demo-limits";
+// Bounded short-lived token for live transcript. Token and report quotas are reserved independently.
+import { reserveDemoUsage } from "@/lib/demo-limits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,11 +7,9 @@ export const dynamic = "force-dynamic";
 const TTL_SECONDS = 60;
 
 export async function POST(req: Request): Promise<Response> {
-  if (!allowIp(clientIp(req))) {
-    return Response.json({ error: "rate_limited" }, { status: 429 });
-  }
-  if (!(await withinGlobalDailyCap())) {
-    return Response.json({ error: "busy" }, { status: 503 });
+  const reservation = await reserveDemoUsage(req, "token");
+  if (reservation !== "allowed") {
+    return Response.json({ error: reservation === "limited" ? "rate_limited" : "busy" }, { status: reservation === "limited" ? 429 : 503 });
   }
 
   // .trim(): a trailing newline pasted into the secret is the #1 cause of
@@ -39,11 +27,7 @@ export async function POST(req: Request): Promise<Response> {
       signal: AbortSignal.timeout(10_000),
     });
     if (!grant.ok) {
-      // Deepgram's error body names the reason (a 403 here means the key can
-      // transcribe but lacks the scope to mint grants). It never echoes the
-      // key, so logging it is safe and saves a round of guessing.
-      const detail = await grant.text().catch(() => "");
-      console.error(`[demo/stream-token] grant failed: ${grant.status} ${detail.slice(0, 200)}`);
+      console.error("[demo/stream-token] grant failed", { status: grant.status });
       return Response.json({ error: "grant_failed", status: grant.status }, { status: 502 });
     }
     const { access_token, expires_in } = (await grant.json()) as {
@@ -52,8 +36,8 @@ export async function POST(req: Request): Promise<Response> {
     };
     if (!access_token) return Response.json({ error: "grant_failed" }, { status: 502 });
     return Response.json({ token: access_token, expiresIn: expires_in ?? TTL_SECONDS });
-  } catch (err) {
-    console.error("[demo/stream-token] threw:", err);
+  } catch {
+    console.error("[demo/stream-token] grant unavailable");
     return Response.json({ error: "grant_failed" }, { status: 502 });
   }
 }

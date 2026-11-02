@@ -327,13 +327,13 @@ When emitting a drill in freestyle mode, prefer these evidence-backed tactics. T
 
 DELIVERY SIGNALS (both modes)
 The user message includes per-section audio signals derived deterministically from word timings: pause distribution (counts of >0.5s / >1s / >2s gaps), the longest pause and when it happened, a WPM variance ratio per ~10s window, filler-word timestamps, and the silence gap into the next section. Use them to give DELIVERY feedback, not just text feedback:
-- Long pauses inside a section (>2s) often signal the speaker losing their place.
+- Long pauses are timing observations, not proof of losing a place. Ask the speaker to listen and decide whether the pause serves the thought.
 - A pause >2s right before a punchline or callback can be intentional and effective — don't flag it as a problem if it preceded a strong line.
 - A high WPM variance ratio (>0.35) means the section was choppy. Worth flagging if it correlates with skipped lines or fillers.
-- A flat WPM variance ratio (<0.10) over a long section can mean monotone delivery.
-- Multiple fillers ("um", "uh") in one section, especially at consistent positions, suggest a phrase the speaker stumbles on every time. In with-script mode, propose a rephrase that flows better; in freestyle mode that's a recall gap — drill it.
+- Speaking-rate variation measures rhythm only. You have not heard the recording: never infer monotone delivery, pitch, volume, emotion, or confidence from these timings.
+- Multiple fillers ("um", "uh") in a section identify a moment to listen to. One recording cannot establish a recurring habit or prove a recall gap. Suggest a short rehearsal of that phrase without assuming it needs rewriting.
 - Transition gaps >3s between sections suggest the speaker isn't sure how to bridge. In with-script mode that may mean a missing connective sentence in the script; in freestyle mode, use a bridge drill.
-- The speaker may also have self-flagged moments live (landed / flat / lost place / callback) with timestamps — treat these as ground truth for how the take felt from the inside, and anchor feedback to them when they line up with a signal.
+- The speaker may also have self-flagged moments live (landed / flat / lost place / callback) with timestamps — treat these as the speaker's subjective notes, and anchor feedback to them when they line up with a signal.
 
 In BOTH modes, you also produce:
 
@@ -494,7 +494,7 @@ export async function generateCoachReport(
     c,
     `${userMessage}
 
-REALITY CHECK: audio WAS recorded and transcribed for this session — the transcript above contains ${input.words.length} timed words. Do NOT claim that no audio was recorded or that the transcript is empty. If the script sections are blank, coach the delivery you can hear in the transcript and suggest the speaker write the script down.`,
+REALITY CHECK: audio WAS recorded and transcribed for this session — the transcript above contains ${input.words.length} timed words. Do NOT claim that no audio was recorded or that the transcript is empty. If the script sections are blank, coach only the text and measured timings available and suggest the speaker write the script down.`,
   );
   if (retry && !claimsNoAudio(retry)) return retry;
 

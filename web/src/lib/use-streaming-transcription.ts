@@ -86,9 +86,7 @@ export function useStreamingTranscription(opts: Opts): Hook {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
-  const tokenExpiresAtRef = useRef<number>(0);
-  const streamRef = useRef<MediaStream | null>(null);
-  const stoppedByUserRef = useRef(false);
+  const sessionRef = useRef<AbortController | null>(null);
 
   const optsRef = useRef(opts);
   useEffect(() => {
@@ -99,8 +97,7 @@ export function useStreamingTranscription(opts: Opts): Hook {
   const fetchToken = useCallback(async (): Promise<string> => {
     const custom = optsRef.current.getToken;
     if (custom) {
-      const { token, expiresIn } = await custom();
-      tokenExpiresAtRef.current = Date.now() + (expiresIn ?? 60) * 1000;
+      const { token } = await custom();
       return token;
     }
     const supabase = createClient();
@@ -123,7 +120,6 @@ export function useStreamingTranscription(opts: Opts): Hook {
     }
     const json = (await resp.json()) as { token?: string; expiresIn?: number; error?: string };
     if (!json.token) throw new Error(json.error ?? "no token returned");
-    tokenExpiresAtRef.current = Date.now() + (json.expiresIn ?? 60) * 1000;
     return json.token;
   }, []);
 
@@ -133,39 +129,37 @@ export function useStreamingTranscription(opts: Opts): Hook {
   //   - `?access_token=…` only works on /v1/auth/grant, not /v1/listen
   //   - `["bearer", jwt]` is the documented path for short-lived
   //     access tokens minted via /auth/grant. We're on the third.
-  const openSocket = useCallback(async (): Promise<WebSocket> => {
+  const openSocket = useCallback(async (signal: AbortSignal): Promise<WebSocket> => {
     const token = await fetchToken();
-
+    signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(DG_URL, ["bearer", token]);
       ws.binaryType = "arraybuffer";
-
-      const openTimeout = setTimeout(() => {
-        try { ws.close(); } catch {}
-        reject(new Error("websocket open timeout (no response in 8s)"));
+      const finish = () => {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", abort);
+        ws.removeEventListener("close", failed);
+      };
+      const abort = () => {
+        finish();
+        ws.close();
+        reject(new DOMException("Stopped", "AbortError"));
+      };
+      const failed = () => {
+        finish();
+        reject(new Error("Live captions could not connect"));
+      };
+      const timeout = setTimeout(() => {
+        finish();
+        ws.close();
+        reject(new Error("Live captions connection timed out"));
       }, 8000);
-
-      // Capture close-frame reason if the server closes during handshake.
-      // Browser WebSocket spec hides the body of HTTP failures, but the
-      // close event sometimes carries a reason string Deepgram sets.
-      let lastError: string | null = null;
-      ws.addEventListener("error", () => {
-        // The "error" event itself carries no useful detail in browsers
-        // — rely on the close event below for the actual reason.
-        lastError ??= "websocket error";
-      });
-      ws.addEventListener("close", (ev) => {
-        clearTimeout(openTimeout);
-        if (ws.readyState !== WebSocket.OPEN) {
-          // Closed before opening = handshake or auth failure.
-          const reason = ev.reason || lastError || `closed with code ${ev.code}`;
-          reject(new Error(`websocket failed: ${reason} (code ${ev.code})`));
-        }
-      });
+      signal.addEventListener("abort", abort, { once: true });
+      ws.addEventListener("close", failed);
       ws.addEventListener("open", () => {
-        clearTimeout(openTimeout);
+        finish();
         resolve(ws);
-      });
+      }, { once: true });
     });
   }, [fetchToken]);
 
@@ -178,10 +172,9 @@ export function useStreamingTranscription(opts: Opts): Hook {
       class PCMWorklet extends AudioWorkletProcessor {
         constructor() {
           super();
-          this._buf = [];
           this._target = 16000;
           // The browser's sample rate vs our target. We compute a
-          // rolling read offset to downsample without aliasing.
+          // rolling read offset for provisional live captions.
           this._step = sampleRate / this._target;
           this._readPos = 0;
         }
@@ -221,138 +214,110 @@ export function useStreamingTranscription(opts: Opts): Hook {
     }
   }, []);
 
-  // ----- Start streaming -----
-  const start = useCallback(
-    async (stream: MediaStream) => {
-      stoppedByUserRef.current = false;
-      setErrorMsg(null);
-      setStatus("connecting");
-      streamRef.current = stream;
-
-      try {
-        const ws = await openSocket();
-        wsRef.current = ws;
-
-        const ctx = new AudioContext();
-        audioCtxRef.current = ctx;
-        await ensureWorklet(ctx);
-
-        const source = ctx.createMediaStreamSource(stream);
-        sourceRef.current = source;
-        const node = new AudioWorkletNode(ctx, "pcm-worklet");
-        workletNodeRef.current = node;
-
-        node.port.onmessage = (ev) => {
-          if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-          wsRef.current.send(ev.data as ArrayBuffer);
-        };
-        source.connect(node);
-        // We don't connect the worklet to the destination — we don't
-        // want the user to hear themselves echoed.
-
-        ws.addEventListener("message", (ev) => {
-          if (typeof ev.data !== "string") return;
-          let msg: DeepgramMessage;
-          try { msg = JSON.parse(ev.data) as DeepgramMessage; } catch { return; }
-          if (msg.type !== "Results") return;
-          const alt = msg.channel?.alternatives?.[0];
-          if (!alt) return;
-          const isFinal = !!msg.is_final;
-          // Only emit final word events. Interim results are useful for
-          // a live caption view but they create alignment churn.
-          if (!isFinal) {
-            optsRef.current.onInterim?.((alt.words ?? []).map((w) => w.punctuated_word ?? w.word));
-            return;
-          }
-          optsRef.current.onInterim?.([]);
-          for (const w of alt.words ?? []) {
-            optsRef.current.onWord({
-              word: w.punctuated_word ?? w.word,
-              startMs: Math.round((w.start ?? 0) * 1000),
-              endMs: Math.round((w.end ?? 0) * 1000),
-              confidence: w.confidence ?? 0,
-              isFinal: true,
-            });
-          }
-        });
-
-        ws.addEventListener("close", () => {
-          if (stoppedByUserRef.current) {
-            setStatus("stopped");
-          } else {
-            setStatus("reconnecting");
-            optsRef.current.onConnectionLost?.();
-            // Attempt one reconnect. If that fails, surface the error.
-            void reconnect();
-          }
-        });
-
-        setStatus("live");
-      } catch (err) {
-        console.error("[streaming] start failed", err);
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-        setStatus("error");
-        cleanup();
-      }
-    },
-    [ensureWorklet, openSocket],
-  );
-
-  // Best-effort single reconnect.
-  const reconnect = useCallback(async () => {
-    const stream = streamRef.current;
-    if (!stream) return;
-    try {
-      const ws = await openSocket();
-      wsRef.current = ws;
-      ws.binaryType = "arraybuffer";
-      ws.addEventListener("close", () => {
-        if (!stoppedByUserRef.current) {
-          setStatus("error");
-          setErrorMsg("Streaming connection lost");
-          optsRef.current.onConnectionLost?.();
-        }
-      });
-      setStatus("live");
-    } catch (err) {
-      console.error("[streaming] reconnect failed", err);
-      setStatus("error");
-      setErrorMsg(err instanceof Error ? err.message : "reconnect failed");
-    }
-  }, [openSocket]);
-
   const cleanup = useCallback(() => {
-    try {
-      workletNodeRef.current?.disconnect();
-      sourceRef.current?.disconnect();
-    } catch {}
-    try {
-      audioCtxRef.current?.close();
-    } catch {}
+    sessionRef.current?.abort();
+    sessionRef.current = null;
+    if (workletNodeRef.current) workletNodeRef.current.port.onmessage = null;
+    try { workletNodeRef.current?.disconnect(); } catch {}
+    try { sourceRef.current?.disconnect(); } catch {}
+    void audioCtxRef.current?.close().catch(() => {});
     workletNodeRef.current = null;
     sourceRef.current = null;
     audioCtxRef.current = null;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      // Closing handshake: send Deepgram's CloseStream message before TCP close.
-      try { wsRef.current.send(JSON.stringify({ type: "CloseStream" })); } catch {}
-    }
-    try { wsRef.current?.close(); } catch {}
+    const ws = wsRef.current;
     wsRef.current = null;
-    streamRef.current = null;
+    if (ws?.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "CloseStream" })); } catch {}
+    }
+    try { ws?.close(); } catch {}
   }, []);
 
+  const start = useCallback(async (stream: MediaStream) => {
+    cleanup();
+    const session = new AbortController();
+    sessionRef.current = session;
+    const current = () => sessionRef.current === session && !session.signal.aborted;
+    setErrorMsg(null);
+    setStatus("connecting");
+    // Provisional streaming clock counts captured PCM, including dropped packets
+    // during reconnect. Final recording timestamps always come from batch ASR.
+    let capturedSamples = 0;
+    const fail = () => {
+      if (!current()) return;
+      cleanup();
+      setErrorMsg("Live captions are unavailable. Your recording is still being saved.");
+      setStatus("error");
+    };
+    const connect = async (retry: boolean): Promise<void> => {
+      const ws = await openSocket(session.signal);
+      if (!current()) { ws.close(); return; }
+      wsRef.current = ws;
+      const offsetMs = capturedSamples / 16;
+      ws.addEventListener("message", (ev) => {
+        if (!current() || wsRef.current !== ws || typeof ev.data !== "string") return;
+        let msg: DeepgramMessage;
+        try { msg = JSON.parse(ev.data) as DeepgramMessage; } catch { return; }
+        if (msg.type !== "Results") return;
+        const alt = msg.channel?.alternatives?.[0];
+        if (!alt || !Array.isArray(alt.words)) return;
+        const words = alt.words.filter((w) => typeof w.word === "string" &&
+          Number.isFinite(w.start) && Number.isFinite(w.end) && w.start >= 0 && w.end >= w.start);
+        if (!msg.is_final) {
+          optsRef.current.onInterim?.(words.map((w) => w.punctuated_word ?? w.word));
+          return;
+        }
+        optsRef.current.onInterim?.([]);
+        for (const w of words) optsRef.current.onWord({
+          word: w.punctuated_word ?? w.word,
+          startMs: Math.round(offsetMs + w.start * 1000),
+          endMs: Math.round(offsetMs + w.end * 1000),
+          confidence: Number.isFinite(w.confidence) ? Math.max(0, Math.min(1, w.confidence)) : 0,
+          isFinal: true,
+        });
+      });
+      ws.addEventListener("close", () => {
+        if (!current() || wsRef.current !== ws) return;
+        wsRef.current = null;
+        optsRef.current.onInterim?.([]);
+        optsRef.current.onConnectionLost?.();
+        if (retry) {
+          setStatus("reconnecting");
+          void connect(false).catch(fail);
+        } else fail();
+      });
+      if (workletNodeRef.current) setStatus("live");
+    };
+    try {
+      await connect(true);
+      if (!current()) return;
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      await ensureWorklet(ctx);
+      if (!current()) return;
+      const source = ctx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(ctx, "pcm-worklet");
+      sourceRef.current = source;
+      workletNodeRef.current = node;
+      node.port.onmessage = (ev) => {
+        if (!current() || !(ev.data instanceof ArrayBuffer)) return;
+        capturedSamples += ev.data.byteLength / 2;
+        const ws = wsRef.current;
+        if (ws?.readyState === WebSocket.OPEN) {
+          try { ws.send(ev.data); } catch { ws.close(); }
+        }
+      };
+      source.connect(node);
+      // No destination connection: the speaker must not hear an echo.
+      if (wsRef.current?.readyState === WebSocket.OPEN) setStatus("live");
+    } catch { fail(); }
+  }, [cleanup, ensureWorklet, openSocket]);
+
   const stop = useCallback(() => {
-    stoppedByUserRef.current = true;
     cleanup();
     setStatus("stopped");
   }, [cleanup]);
 
-  useEffect(() => {
-    return () => {
-      stoppedByUserRef.current = true;
-      cleanup();
-    };
-  }, [cleanup]);
+  useEffect(() => cleanup, [cleanup]);
 
   return { status, errorMsg, start, stop };
 }

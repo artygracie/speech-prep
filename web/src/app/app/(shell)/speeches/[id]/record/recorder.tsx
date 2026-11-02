@@ -16,6 +16,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { createClient as createBrowserClient } from "@/lib/supabase/client";
+import { analyzeRecording, normalizeCaptureSettings } from "@/lib/rehearsal/analyze-recording";
+import type { PracticeGoal } from "@/lib/rehearsal/types";
+import type { PracticeContext } from "@/lib/rehearsal/types";
 import { abandonSession, createSession, finalizeSession } from "@/app/app/sessions-actions";
 import { useStreamingTranscription } from "@/lib/use-streaming-transcription";
 import {
@@ -79,12 +82,16 @@ function fmtTime(ms: number) {
 
 export function Recorder({
   speechId,
+  scriptVersionId,
+  practiceContext,
   sections,
   plan = "free",
   initialMode = null,
   initialSectionId = null,
 }: {
   speechId: string;
+  scriptVersionId: string;
+  practiceContext: PracticeContext;
   sections: Section[];
   // The user's plan — drives the per-plan recording-length cap from
   // lib/plan-limits.ts (free 5 min, paid 60 min). Server-side is the
@@ -97,6 +104,10 @@ export function Recorder({
   // Only honoured when the section actually exists on the speech.
   initialSectionId?: string | null;
 }) {
+  const [practiceGoal, setPracticeGoal] = useState<PracticeGoal>(practiceContext.goal);
+  const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
+  const retryUploadRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => () => { if (recordingUrl) URL.revokeObjectURL(recordingUrl); }, [recordingUrl]);
   const durationCapMs = maxDurationMs(plan);
   const router = useRouter();
   const [mode, setMode] = useState<SessionMode>(initialMode ?? "with-script");
@@ -186,7 +197,6 @@ export function Recorder({
       stopTicker();
       cleanupStream();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Tab-close protection. If the user closes the tab while recording,
@@ -230,7 +240,6 @@ export function Recorder({
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
   function nowElapsed(): number {
@@ -306,11 +315,12 @@ export function Recorder({
 
   // ---------- Recording ----------
   async function start() {
+    retryUploadRef.current = null;
     setErrorMsg(null);
     setState("starting");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false },
       });
       mediaStreamRef.current = stream;
 
@@ -340,7 +350,10 @@ export function Recorder({
         if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
       };
 
-      const result = await createSession(speechId, mode);
+      const result = await createSession(speechId, mode, {
+        scriptVersionId,
+        context: { ...practiceContext, goal: practiceGoal, sectionIds: practicingSectionId ? [practicingSectionId] : [] },
+      });
       if (!result.ok) {
         // Paywall reasons bounce to /app/billing with a hint;
         // anything else surfaces as a normal error in the bottom bar.
@@ -417,6 +430,7 @@ export function Recorder({
     streaming.stop();
     const sessionId = sessionIdRef.current;
     const captured = elapsedMs || nowElapsed();
+    const captureSettings = normalizeCaptureSettings(mediaStreamRef.current?.getAudioTracks()[0]?.getSettings());
     // Snapshot mic-health facts before cleanupStream() tears the
     // analyser down. Only trust the voiced total when the monitor
     // actually ran — otherwise a monitor failure would eat real takes.
@@ -454,6 +468,7 @@ export function Recorder({
     // status, so abandonSession applies) and show the recovery state.
     // Since credits are debited on report delivery, this take costs
     // the user nothing.
+    setRecordingUrl(URL.createObjectURL(blob));
     if (monitorRan && voicedMs < MIN_VOICED_MS) {
       void abandonSession(sessionId).catch(() => {
         // Best-effort — the reaper/wake flow cleans up stragglers.
@@ -462,44 +477,66 @@ export function Recorder({
       return;
     }
 
+    const audioAnalysis = analyzeRecording(blob, captureSettings);
     setState("uploading");
     const ext = mimeRef.current.ext || "webm";
     const file = new File([blob], `${sessionId}.${ext}`, {
       type: blob.type || "audio/webm",
     });
 
-    try {
-      const supabase = createBrowserClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) throw new Error("Not signed in");
+    let uploaded = false;
+    const saveTake = async () => {
+      setState("uploading");
+      setErrorMsg(null);
+      try {
+        const supabase = createBrowserClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!user) throw new Error("Not signed in");
 
-      const path = `${user.id}/${sessionId}.${ext}`;
-      const { error: upErr } = await supabase.storage.from("recordings").upload(path, file, {
-        cacheControl: "3600",
-        upsert: false,
-        contentType: file.type,
-      });
-      if (upErr) throw upErr;
+        const path = `${user.id}/${sessionId}.${ext}`;
+        if (!uploaded) {
+          const { error: upErr } = await supabase.storage.from("recordings").upload(path, file, {
+            cacheControl: "3600",
+            upsert: false,
+            contentType: file.type,
+          });
+          if (upErr) {
+            // An upload may succeed while its response is lost. Verify the exact
+            // private object before treating a retry conflict as success.
+            if (String(upErr.statusCode) !== "409" && !/already exists|duplicate/i.test(upErr.message)) throw upErr;
+            const { data: saved, error: readError } = await supabase.storage.from("recordings").download(path);
+            if (readError || !saved || saved.size !== file.size) throw upErr;
+            const [savedHash, localHash] = await Promise.all([saved, file].map(async (audio) =>
+              new Uint8Array(await crypto.subtle.digest("SHA-256", await audio.arrayBuffer()))));
+            if (savedHash.some((byte, index) => byte !== localHash[index])) throw upErr;
+          }
+          uploaded = true;
+        }
 
-      await finalizeSession({
-        sessionId,
-        audioPath: path,
-        audioMime: file.type,
-        audioBytes: file.size,
-        durationMs: captured,
-        tags,
-      });
+        await finalizeSession({
+          sessionId,
+          audioPath: path,
+          audioMime: file.type,
+          audioBytes: file.size,
+          durationMs: captured,
+          tags,
+          audioAnalysis: await audioAnalysis,
+        });
 
-      startTransition(() => {
-        router.push(`/app/speeches/${speechId}/sessions/${sessionId}`);
-      });
-    } catch (err) {
-      console.error(err);
-      setErrorMsg(err instanceof Error ? err.message : "Upload failed.");
-      setState("error");
-    }
+        retryUploadRef.current = null;
+        startTransition(() => {
+          router.push(`/app/speeches/${speechId}/sessions/${sessionId}`);
+        });
+      } catch (err) {
+        console.error(err);
+        setErrorMsg(err instanceof Error ? err.message : "Upload failed.");
+        setState("error");
+      }
+    };
+    retryUploadRef.current = saveTake;
+    await saveTake();
   }
 
   // ---------- Derived values ----------
@@ -618,6 +655,24 @@ export function Recorder({
 
   return (
     <>
+      <div className="mb-5 flex items-center gap-3 flex-wrap">
+        <label htmlFor="practice-goal" className="text-body-sm">Focus for this take</label>
+        <select id="practice-goal" className="input" style={{ width: "auto" }} value={practiceGoal}
+          disabled={state !== "idle"} onChange={(event) => setPracticeGoal(event.target.value as PracticeGoal)}>
+          <option value="delivery">Overall delivery</option>
+          <option value="pace">Pace</option>
+          <option value="fillers">Hesitation sounds</option>
+          <option value="pause">Pauses</option>
+          <option value="vocal-variety">Vocal variation</option>
+          <option value="memory">Recall</option>
+        </select>
+      </div>
+      {recordingUrl && <div className="card-bordered mb-5" style={{ padding: 16 }}>
+        <p className="text-body-sm mb-2">Your recording is captured. Listen while we prepare your feedback.</p>
+        <audio controls src={recordingUrl} aria-label="Your latest recording" style={{ width: "100%" }} />
+        {state === "error" && retryUploadRef.current && <button className="btn-light mt-3" type="button" onClick={() => void retryUploadRef.current?.()}>Retry saving this recording</button>}
+        <a href={recordingUrl} download={`speechprep-rehearsal.${mimeRef.current.ext}`} className="btn-ghost mt-3">Download recording</a>
+      </div>}
       <style>{`
         /* ===== Layout shell ===== */
         .rec-grid {

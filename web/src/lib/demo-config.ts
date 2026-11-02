@@ -12,6 +12,6 @@ export const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
  *  hands back. Caught in the browser so we never spend a Deepgram call on it. */
 export const MIN_AUDIO_BYTES = 2 * 1024;
 /** Deepgram is billed per minute of audio; the demo is a single take. The
- *  sample runs ~70s at an unhurried pace, so this leaves real headroom for
+ *  short sample takes about 25 seconds, so this leaves real headroom for
  *  someone reading slowly or restarting a sentence. */
-export const MAX_AUDIO_SECONDS = 150;
+export const MAX_AUDIO_SECONDS = 45;

@@ -26,6 +26,9 @@ export default async function SpeechDetailPage({
 }) {
   const { id } = await params;
   const supabase = await createClient();
+  // This authenticated Server Component renders once per request; all rows share its timestamp.
+  // eslint-disable-next-line react-hooks/purity
+  const requestTime = Date.now();
 
   const { data: speech } = await supabase
     .from("speeches")
@@ -174,7 +177,7 @@ export default async function SpeechDetailPage({
   function fmtRel(iso: string | null) {
     if (!iso) return "";
     const d = new Date(iso);
-    const diff = (Date.now() - d.getTime()) / 1000;
+    const diff = (requestTime - d.getTime()) / 1000;
     if (diff < 60) return "just now";
     if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
     if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;

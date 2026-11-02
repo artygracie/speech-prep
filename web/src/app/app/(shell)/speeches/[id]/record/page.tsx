@@ -9,6 +9,9 @@ import { createClient } from "@/lib/supabase/server";
 import { Recorder } from "./recorder";
 import { FirstRunCoach } from "./first-run-coach";
 import { UpgradeCard } from "@/components/upgrade-card";
+import { isPracticeGoal, scopePracticeSections } from "@/lib/rehearsal/practice";
+import type { SessionMode } from "@/lib/modes";
+import type { PracticeContext } from "@/lib/rehearsal/types";
 import { FREE_SESSION_LIMIT } from "@/lib/plan-limits";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -28,7 +31,7 @@ export default async function RecordPage({
   // Lifecycle recommendation params: which mode to pre-select, and
   // (optionally) which section to scope practice to. Both default to
   // null, in which case the recorder uses its own defaults.
-  const initialMode =
+  let initialMode: SessionMode | null =
     sp.mode === "with-script" || sp.mode === "freestyle" ? sp.mode : null;
   const initialSectionId = typeof sp.section === "string" ? sp.section : null;
   const supabase = await createClient();
@@ -65,7 +68,7 @@ export default async function RecordPage({
 
   const { data: scriptRows } = await supabase
     .from("current_script")
-    .select("section_id, position, section_name, target_seconds, body")
+    .select("section_id, position, section_name, target_seconds, body, script_version_id")
     .eq("speech_id", id)
     .order("position", { ascending: true });
 
@@ -76,6 +79,23 @@ export default async function RecordPage({
     targetSec: s.target_seconds ?? 30,
     body: s.body ?? "",
   }));
+
+  const scriptVersionId = scriptRows?.[0]?.script_version_id ?? "";
+  let practiceError: string | null = null;
+  if (fromSessionId) {
+    const { data: source } = await supabase.from("sessions")
+      .select("speech_id, script_version_id, mode").eq("id", fromSessionId).maybeSingle();
+    if (!source || source.speech_id !== id) practiceError = "The earlier recording could not be found.";
+    else if (source.script_version_id !== scriptVersionId) practiceError = "Your script changed since that recording. Choose a section from the latest script to start a new comparison.";
+    else if (!initialMode && (source.mode === "freestyle" || source.mode === "with-script")) initialMode = source.mode;
+  }
+  const practiceContext: PracticeContext = {
+    version: 1, sectionIds: initialSectionId ? [initialSectionId] : [],
+    goal: isPracticeGoal(sp.goal) ? sp.goal : initialMode === "freestyle" ? "memory" : "delivery",
+    sourceSessionId: fromSessionId,
+  };
+  try { scopePracticeSections(sections, practiceContext); }
+  catch (error) { practiceError = error instanceof Error ? error.message : "Choose a valid practice section."; }
 
   return (
     <div>
@@ -116,7 +136,12 @@ export default async function RecordPage({
         </div>
       </div>
 
-      {isWalled ? (
+      {practiceError ? (
+        <div role="alert" className="card-bordered" style={{ padding: 24 }}>
+          <p>{practiceError}</p>
+          <Link className="btn-primary mt-4" href={`/app/speeches/${id}/record`}>Open the latest script</Link>
+        </div>
+      ) : isWalled ? (
         <UpgradeCard
           freeSessionsRemaining={freeSessionsRemaining}
           speechId={speech.id}
@@ -150,7 +175,7 @@ export default async function RecordPage({
             >
               <span>
                 {initialSectionId
-                  ? `Drilling one section from memory.`
+                  ? `Practicing one section ${initialMode === "freestyle" ? "from memory" : "with the script visible"}.`
                   : initialMode === "freestyle"
                   ? `Recording from memory — script hidden.`
                   : initialMode === "with-script"
@@ -183,6 +208,8 @@ export default async function RecordPage({
             plan={plan}
             initialMode={initialMode}
             initialSectionId={initialSectionId}
+            scriptVersionId={scriptVersionId}
+            practiceContext={practiceContext}
           />
 
           {/* First-run coach-mark. Renders only when the user arrived from

@@ -1,541 +1,141 @@
-// Session report — the manuscript view.
-//
-// One mental object: the user's speech, rendered as a manuscript with
-// coach edits and speaker deviations as inline track-changes. The
-// coach's headline sits above the manuscript as a margin note. A
-// sticky footer carries the convergence CTA (Apply & record) and an
-// accepted-edits count.
-//
-// The diff is folded into the manuscript via a view toggle ("Coach
-// edits" / "What you said" / "Both"). Pacing is folded in as inline
-// section chips. Live tags become gutter markers (deferred to a
-// follow-up).
-//
-// While the transcript and coach are still landing, an inline
-// AutoRefresh component re-fetches the page every 3s and (if the
-// session looks stuck) fires a wake-up to retry transcription.
-
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getPlaybackUrl } from "@/app/app/sessions-actions";
-import { buildDiff, coalesceDiff, computeMemoryCheck } from "@/lib/alignment";
-import type { TranscriptWord, ScriptSection, MemoryBand } from "@/lib/alignment";
-import { mergeSuggestedEdits } from "@/lib/paraphrase-suggestions";
+import { buildDiff, coalesceDiff, computeMemoryCheck, type TranscriptWord } from "@/lib/alignment";
+import { analyzeRehearsal } from "@/lib/rehearsal/analyze";
+import { fallbackFeedback, parseRehearsalReview } from "@/lib/rehearsal/feedback";
+import { parsePracticeContext, scopePracticeSections, practiceHref } from "@/lib/rehearsal/practice";
+import { comparePractice, type PracticeComparison } from "@/lib/rehearsal/comparison";
+import type { RehearsalReview as Review, RehearsalSection } from "@/lib/rehearsal/types";
+import { RehearsalReview } from "@/components/rehearsal-review";
+import { processingStatus } from "@/lib/processing-status";
+import { WritingSuggestions } from "./writing-suggestions";
 import { AutoRefresh } from "./auto-refresh";
-import { PlaybackDock } from "./playback-dock";
 import { ReportConversion } from "./report-conversion";
 import { ManuscriptScript, type SuggestedEdit } from "./manuscript-script";
 import { track } from "@/lib/track";
 import { UpgradeCard } from "@/components/upgrade-card";
-import { NextStepCard } from "@/components/next-step-card";
-import { gatherSpeechSignals, recommendNext } from "@/lib/lifecycle";
 import { resolveMode, MODE_LABEL } from "@/lib/modes";
 import { FREE_SESSION_LIMIT } from "@/lib/plan-limits";
 
-function fmtTime(seconds: number) {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-function signTime(s: number) {
-  return (s >= 0 ? "+" : "−") + fmtTime(Math.abs(s));
-}
-
-// Headline fallback when ai_reports.headline is null (legacy reports
-// generated before prompt v2). We slice the first sentence and trim
-// to ≤90 chars at a word boundary.
-function firstSentence(s: string): string {
-  const trimmed = s.trim();
-  if (!trimmed) return "";
-  const m = trimmed.match(/^[^.!?]+[.!?]/);
-  const candidate = (m ? m[0] : trimmed).trim();
-  if (candidate.length <= 90) return candidate;
-  const slice = candidate.slice(0, 90);
-  const lastSpace = slice.lastIndexOf(" ");
-  return lastSpace > 50 ? slice.slice(0, lastSpace).trim() : slice.trim();
-}
-
-export default async function SessionReportPage({
-  params,
-}: {
-  params: Promise<{ id: string; sid: string }>;
-}) {
+export default async function SessionReportPage({ params }: { params: Promise<{ id: string; sid: string }> }) {
   const { id: speechId, sid: sessionId } = await params;
   const supabase = await createClient();
-
-  // Session + parent speech.
-  const { data: session } = await supabase
-    .from("sessions")
-    .select("id, speech_id, mode, status, duration_ms, audio_path, audio_mime, tags, created_at, script_version_id")
-    .eq("id", sessionId)
-    .single();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) notFound();
+  const { data: session } = await supabase.from("sessions")
+    .select("id, speech_id, mode, status, duration_ms, audio_path, created_at, script_version_id, practice_context")
+    .eq("id", sessionId).eq("user_id", user.id).maybeSingle();
   if (!session || session.speech_id !== speechId) notFound();
 
-  const { data: speech } = await supabase
-    .from("speeches")
-    .select("title")
-    .eq("id", speechId)
-    .single();
-
-  // Entitlement — drives whether to show the conversion card after this
-  // session.
-  const {
-    data: { user: currentUser },
-  } = await supabase.auth.getUser();
-  const { data: ent } = currentUser
-    ? await supabase
-        .from("entitlements")
-        .select("plan, free_sessions_remaining")
-        .eq("user_id", currentUser.id)
-        .maybeSingle()
-    : { data: null };
-  const isFreePlan = (ent?.plan ?? "free") === "free";
-  const freeSessionsRemaining = ent?.free_sessions_remaining ?? FREE_SESSION_LIMIT;
-  const showUpgrade = isFreePlan;
-
-  // Sections at the version that was recorded.
-  const { data: secRows } = await supabase
-    .from("sections")
-    .select("id, position, name, target_seconds, body")
-    .eq("script_version_id", session.script_version_id)
-    .order("position", { ascending: true });
-  const sections: ScriptSection[] =
-    secRows?.map((s) => ({
-      id: s.id,
-      position: s.position,
-      body: s.body,
-      targetSeconds: s.target_seconds,
-    })) ?? [];
-  const sectionNameById = new Map<string, string>(
-    (secRows ?? []).map((s) => [s.id, s.name]),
-  );
-
-  // Pacing rows.
-  const { data: metricsRaw } = await supabase
-    .from("section_metrics")
-    .select("section_id, position, actual_seconds, target_seconds, delta_seconds, wpm, filler_count, pause_ms_total, word_start_idx, word_end_idx")
-    .eq("session_id", sessionId)
-    .order("position", { ascending: true });
-  const metrics = metricsRaw ?? [];
-
-  // Transcript (if it exists).
-  const { data: transcript } = await supabase
-    .from("transcripts")
-    .select("text, words")
-    .eq("session_id", sessionId)
-    .maybeSingle();
-
-  // Coach report (if it exists).
-  const { data: aiReport } = await supabase
-    .from("ai_reports")
-    .select("headline, summary, per_section, suggested_edits")
-    .eq("session_id", sessionId)
-    .maybeSingle();
-
-  const targetTotal = sections.reduce((a, s) => a + s.targetSeconds, 0);
-  const actualTotal = metrics.reduce((a, m) => a + (m.actual_seconds ?? 0), 0);
-  const totalDelta = actualTotal - targetTotal;
-  const currentMode = resolveMode(session.mode);
-  const isFreestyle = currentMode === "freestyle";
-
-  const playbackUrl = session.audio_path ? await getPlaybackUrl(session.audio_path) : null;
-
-  // Diff: alignment between script and transcript.
-  let diff: ReturnType<typeof buildDiff> = [];
-  if (transcript?.words && Array.isArray(transcript.words) && sections.length > 0) {
-    diff = coalesceDiff(buildDiff(sections, transcript.words as TranscriptWord[]));
+  const [speechResult, entitlementResult, sectionsResult, transcriptResult, reportResult, jobResult] = await Promise.all([
+    supabase.from("speeches").select("title").eq("id", speechId).single(),
+    supabase.from("entitlements").select("plan, free_sessions_remaining").eq("user_id", user.id).maybeSingle(),
+    supabase.from("sections").select("id, position, name, target_seconds, body").eq("script_version_id", session.script_version_id).order("position"),
+    supabase.from("transcripts").select("text, words").eq("session_id", sessionId).maybeSingle(),
+    supabase.from("ai_reports").select("headline, summary, suggested_edits, rehearsal").eq("session_id", sessionId).maybeSingle(),
+    supabase.from("session_processing_jobs").select("status, stage, analysis, last_error_code, updated_at").eq("session_id", sessionId).maybeSingle(),
+  ]);
+  const mode = resolveMode(session.mode);
+  let context;
+  let sections: RehearsalSection[];
+  try {
+    context = parsePracticeContext(session.practice_context);
+    sections = scopePracticeSections((sectionsResult.data ?? []).map((s) => ({ id: s.id, name: s.name, body: s.body ?? "", position: s.position, targetSeconds: s.target_seconds })), context);
+  } catch {
+    return <div role="alert"><h1 className="text-heading">This practice scope could not be loaded</h1><p className="mt-3">Your recording is saved. Open your speech to choose a valid section.</p><Link className="btn-light mt-4" href={`/app/speeches/${speechId}`}>Back to speech</Link></div>;
   }
-
-  // Per-section memory check (From-memory mode only). The recall map
-  // and per-section recall cards on the freestyle report read multiple
-  // signals off this — band, recall %, plus first-spoken-words for a
-  // "you got this far" snippet on rough sections.
-  const memoryBandById = new Map<string, MemoryBand>();
-  const recallPctById = new Map<string, number>();
-  if (isFreestyle && diff.length > 0) {
-    for (const r of computeMemoryCheck(sections, diff)) {
-      memoryBandById.set(r.sectionId, r.band);
-      recallPctById.set(r.sectionId, r.recall);
-    }
-  }
-
-  // First spoken words per section, derived from diff rows. Used on
-  // rough / blanked sections to render a "you got this far:" snippet
-  // — it shows the user where the wheels came off without dumping
-  // the entire mangled transcript on them.
-  const spokenSnippetById = new Map<string, string>();
-  if (isFreestyle && diff.length > 0) {
-    for (const row of diff) {
-      if (!row.sectionId) continue;
-      if (spokenSnippetById.has(row.sectionId)) continue;
-      let firstSpoken = "";
-      if (row.kind === "match") firstSpoken = row.spoken;
-      else if (row.kind === "improv") firstSpoken = row.spoken;
-      else if (row.kind === "paraphrase") {
-        // Reconstruct the spoken side of the paraphrase from ops.
-        firstSpoken = row.ops
-          .filter((o) => o.kind === "equal" || o.kind === "ins" || o.kind === "sub")
-          .map((o) =>
-            o.kind === "equal"
-              ? o.text
-              : "spoken" in o
-                ? o.spoken
-                : "",
-          )
-          .join(" ")
-          .trim();
-      }
-      // skipped rows have no spoken text — keep the map entry empty
-      // so we don't fall back to a later row's text.
-      if (firstSpoken) {
-        spokenSnippetById.set(row.sectionId, firstSpoken);
-      }
-    }
-  }
-
-  // Pipeline state derivations.
-  const hasTranscript = !!transcript?.words && Array.isArray(transcript.words);
-  const hasCoach = !!aiReport;
-
-  // Suggested edits — coach-only. We previously promoted alignment
-  // paraphrases into rephrase cards, but those duplicate what the
-  // inline "what you said" annotations and Delivery-notes observation
-  // cards already show, and they read like edits when they're really
-  // just observations. The rail now shows only coach-authored edits.
-  const coachEditsRaw = (Array.isArray(aiReport?.suggested_edits)
-    ? aiReport.suggested_edits
-    : []) as unknown as SuggestedEdit[];
-  const sectionBodyById = new Map<string, string>(
-    (secRows ?? []).map((s) => [s.id, s.body ?? ""]),
-  );
-
-  // Defensive filter: drop "rephrase" suggestions whose section was a
-  // memory failure (blank / rough / not-reached) in freestyle mode.
-  // The coach prompt already forbids these, but legacy reports and
-  // the occasional miss slip through, and the user shouldn't be asked
-  // to "Accept" a rewrite of a section they blanked on. Same logic
-  // for rephrases whose `before` doesn't appear verbatim in the
-  // section body — those are reconstructed from the transcript and
-  // don't represent actual script text to swap.
-  const MEMORY_FAILURE_BANDS = new Set<MemoryBand>(["blank", "rough", "not-reached"]);
-  const coachEdits = coachEditsRaw.filter((e) => {
-    if (e.kind !== "rephrase") return true;
-    if (isFreestyle) {
-      const band = memoryBandById.get(e.section_id);
-      if (band && MEMORY_FAILURE_BANDS.has(band)) return false;
-    }
-    if (e.before) {
-      const body = sectionBodyById.get(e.section_id) ?? "";
-      if (!body.toLowerCase().includes(e.before.toLowerCase())) return false;
-    }
-    return true;
-  });
-
-  const allEdits = mergeSuggestedEdits(
-    coachEdits,
-    [],
-    sectionBodyById,
-  ) as SuggestedEdit[];
-
-  const pipelineDone = hasTranscript && hasCoach;
-  const ageMs = Date.now() - new Date(session.created_at).getTime();
-  const suspectedStuck =
-    !hasTranscript && session.status !== "transcribed" && ageMs > 60_000;
-  const needsCoach = hasTranscript && !hasCoach;
-
-  // Sections shaped for the manuscript renderer — id, name, body,
-  // optional pacing + memory band + per-section recall signals.
-  // The freestyle report uses these for the recall map at the top of
-  // the page and band-appropriate rendering of each section card.
-  const LONG_PAUSE_MS = 4000;
-  const manuscriptSections = (secRows ?? []).map((s) => {
-    const m = metrics.find((x) => x.section_id === s.id);
-    const pacing = m
-      ? {
-          actualSeconds: m.actual_seconds ?? 0,
-          targetSeconds: m.target_seconds ?? s.target_seconds ?? 0,
-          deltaSeconds: m.delta_seconds ?? 0,
-        }
-      : undefined;
-    return {
-      id: s.id,
-      name: s.name ?? "Untitled",
-      body: s.body ?? "",
-      pacing,
-      memoryBand: memoryBandById.get(s.id),
-      recallPct: recallPctById.get(s.id),
-      spokenSnippet: spokenSnippetById.get(s.id) ?? null,
-      hadLongPause:
-        (m?.pause_ms_total ?? 0) > LONG_PAUSE_MS,
-    };
-  });
-
-  const sessionDate = new Date(session.created_at);
-  const headline =
-    (aiReport?.headline as string | null | undefined) ??
-    firstSentence(aiReport?.summary ?? "");
-  const summary = aiReport?.summary ?? "";
-
-  // Lifecycle recommendation. Computed off the same speech, so the
-  // post-take card tells the user what's next given everything that's
-  // happened — including this take. We only render the card when the
-  // pipeline has finished (otherwise the recommendation is based on
-  // partial data and might oscillate as transcription/coach land).
-  let recommendation: ReturnType<typeof recommendNext> | null = null;
-  if (pipelineDone) {
+  const words = (Array.isArray(transcriptResult.data?.words) ? transcriptResult.data.words : []) as TranscriptWord[];
+  const saved = parseRehearsalReview(reportResult.data?.rehearsal);
+  const partial = parseRehearsalReview({ analysis: jobResult.data?.analysis, feedback: null });
+  let review: Review | null = saved ?? partial;
+  let alignmentUnavailable = false;
+  // Historical reports retain their script edits but use the same concise, measured surface.
+  if (!review && words.length) {
     try {
-      const signals = await gatherSpeechSignals(supabase, speechId);
-      recommendation = recommendNext(signals);
-    } catch (err) {
-      console.error("[lifecycle] recommendation failed", err);
+      const analysis = analyzeRehearsal({ sections, words, mode, goal: context?.goal, durationMs: session.duration_ms ?? undefined });
+      review = { analysis, feedback: reportResult.data ? fallbackFeedback(analysis) : null };
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      alignmentUnavailable = true;
     }
   }
-
-  // Funnel: the user saw a finished report. Gated on pipelineDone so the
-  // AutoRefresh polling of an in-flight report doesn't spam events; repeat
-  // views of a finished report do log again (funnel SQL dedupes by user).
-  if (pipelineDone && currentUser) {
-    await track(
-      "report_viewed",
-      { speech_id: speechId, session_id: sessionId, mode: currentMode },
-      { userId: currentUser.id },
-    );
+  const status = processingStatus(jobResult.data, saved ?? (reportResult.data ? review : null), session.created_at);
+  if (!jobResult.data && session.status === "failed" && !reportResult.data) status.stage = "failed";
+  const playbackUrl = session.audio_path ? await getPlaybackUrl(session.audio_path) : null;
+  let comparison: PracticeComparison | undefined;
+  if (context?.sourceSessionId && review) {
+    const [{ data: source }, { data: sourceReport }] = await Promise.all([
+      supabase.from("sessions").select("script_version_id, practice_context, speech_id, mode, duration_ms").eq("id", context.sourceSessionId).eq("user_id", user.id).maybeSingle(),
+      supabase.from("ai_reports").select("rehearsal").eq("session_id", context.sourceSessionId).maybeSingle(),
+    ]);
+    let sourceReview = parseRehearsalReview(sourceReport?.rehearsal);
+    if (source && source.speech_id === speechId) {
+      let sourceContext = null;
+      let validSourceContext = true;
+      try { sourceContext = parsePracticeContext(source.practice_context); } catch { validSourceContext = false; }
+      if (validSourceContext && !sourceReview && source.script_version_id === session.script_version_id) {
+        const { data: sourceTranscript } = await supabase.from("transcripts").select("words").eq("session_id", context.sourceSessionId).maybeSingle();
+        if (Array.isArray(sourceTranscript?.words)) {
+          const allSections = (sectionsResult.data ?? []).map((s) => ({ id: s.id, name: s.name, body: s.body ?? "", position: s.position, targetSeconds: s.target_seconds }));
+          try {
+            const sourceAnalysis = analyzeRehearsal({ sections: scopePracticeSections(allSections, sourceContext), words: sourceTranscript.words as TranscriptWord[], mode: resolveMode(source.mode), goal: sourceContext?.goal, durationMs: source.duration_ms ?? undefined });
+            sourceReview = { analysis: sourceAnalysis, feedback: fallbackFeedback(sourceAnalysis) };
+          } catch { /* no invented comparison for an unresolvable scope */ }
+        }
+      }
+      if (validSourceContext && sourceReview) comparison = comparePractice(
+        { scriptVersionId: source.script_version_id, context: sourceContext, analysis: sourceReview.analysis, priorityEvidenceId: sourceReview.feedback?.priority?.evidenceId },
+        { scriptVersionId: session.script_version_id, context, analysis: review.analysis },
+      );
+    }
+    comparison ??= { status: "unavailable", title: "A fresh comparison", detail: "The earlier take does not have enough matching evidence to compare this focus." };
   }
+  const priority = review?.feedback?.priority ?? (review ? fallbackFeedback(review.analysis).priority : null);
+  const evidence = review?.analysis.evidence.find((e) => e.id === priority?.evidenceId);
+  const retryHref = practiceHref({ speechId, sourceSessionId: sessionId, sectionId: evidence?.sectionId, mode, goal: priority?.goal ?? context?.goal ?? (mode === "freestyle" ? "memory" : "delivery") });
+  let diff: ReturnType<typeof coalesceDiff> = [];
+  let memory: ReturnType<typeof computeMemoryCheck> = [];
+  if (words.length && !alignmentUnavailable) {
+    try {
+      diff = coalesceDiff(buildDiff(sections, words));
+      memory = computeMemoryCheck(sections, diff);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      alignmentUnavailable = true;
+    }
+  }
+  const edits = (Array.isArray(reportResult.data?.suggested_edits) ? reportResult.data.suggested_edits : []) as unknown as SuggestedEdit[];
+  const scopedEdits = edits.filter((edit) => {
+    const section = sections.find((s) => s.id === edit.section_id);
+    if (!section) return false;
+    if (edit.kind === "rephrase" && !edit.id.startsWith("writing-") && mode === "freestyle" && (memory.find((row) => row.sectionId === section.id)?.recall ?? 0) < 0.8) return false;
+    return !edit.before || section.body.toLowerCase().includes(edit.before.toLowerCase());
+  });
+  const details = words.length && !alignmentUnavailable ? <>{status.stage === "complete" && <WritingSuggestions sessionId={sessionId} speechId={speechId} hasSuggestions={scopedEdits.length > 0} />}<ManuscriptScript speechId={speechId} sessionId={sessionId} mode={mode}
+    sections={sections.map((section) => {
+      const measured = review?.analysis.sections.find((s) => s.sectionId === section.id);
+      const recalled = memory.find((row) => row.sectionId === section.id);
+      return { id: section.id, name: section.name, body: section.body,
+        pacing: measured ? { actualSeconds: measured.durationMs / 1000, targetSeconds: section.targetSeconds, deltaSeconds: measured.durationMs / 1000 - section.targetSeconds } : undefined,
+        memoryBand: recalled?.band, recallPct: recalled?.recall, spokenSnippet: null, hadLongPause: false };
+    })} suggestedEdits={scopedEdits} diffRows={diff} /></> : undefined;
+  if (status.stage === "complete") after(() => track("report_viewed", { speech_id: speechId, session_id: sessionId, mode }, { userId: user.id }));
 
-  return (
-    // Bottom padding clears the manuscript's fixed action bar (.ms-bar,
-    // ~64px + safe area) so the last card on the page can scroll fully
-    // above it.
-    <div style={{ paddingBottom: 128 }}>
-      {/* Polls the page until everything's landed. Renders nothing. */}
-      <AutoRefresh
-        sessionId={sessionId}
-        done={pipelineDone}
-        suspectedStuck={suspectedStuck}
-        needsCoach={needsCoach}
-      />
-
-      {/* Google Ads "report delivered" conversion — no-ops unless
-          NEXT_PUBLIC_GADS_CONVERSION_REPORT is set. Renders nothing. */}
-      {pipelineDone && <ReportConversion sessionId={sessionId} />}
-
-      {/* ===== Header strip ===== */}
-      <div
-        style={{
-          display: "flex",
-          gap: 16,
-          alignItems: "end",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-        }}
-      >
-        <div>
-          <Link
-            href={`/app/speeches/${speechId}`}
-            className="text-body-sm"
-            style={{ color: "var(--color-muted-ash)" }}
-          >
-            ← Back to {speech?.title ?? "speech"}
-          </Link>
-          <h1 className="text-heading-lg mt-3">Session report</h1>
-          <div className="flex items-center gap-3 mt-3 flex-wrap">
-            <span className="text-body-sm" style={{ color: "var(--color-muted-ash)" }}>
-              {sessionDate.toLocaleString()} · {MODE_LABEL[currentMode]}
-            </span>
-            {pipelineDone ? (
-              <>
-                <span className="badge pill-soft num">
-                  <span className="dot" />
-                  {fmtTime(actualTotal)} total
-                </span>
-                <span
-                  className={`badge ${
-                    totalDelta > 0 ? "pill-red" : totalDelta < -5 ? "pill-gold" : "pill-mint"
-                  } num`}
-                >
-                  <span className="dot" />
-                  {signTime(totalDelta)} vs. target
-                </span>
-              </>
-            ) : (
-              <span className="badge pill-blue">
-                <span className="dot pulse" />
-                {hasTranscript
-                  ? "Coach is writing your feedback…"
-                  : "Transcribing your recording…"}
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="flex gap-2 items-center">
-          {playbackUrl && (
-            <PlaybackDock
-              src={playbackUrl}
-              durationSeconds={
-                session.duration_ms != null
-                  ? Math.round(session.duration_ms / 1000)
-                  : null
-              }
-            />
-          )}
-          <Link href={`/app/speeches/${speechId}/record`} className="btn-light">
-            Record again
-          </Link>
-        </div>
-      </div>
-
-      {/* Tiny CSS for the pulsing status dot + the loading-panel gradient.
-          The gradient panel slowly drifts its origin to feel alive while
-          the coach is processing — no spinner, just light moving. */}
-      <style>{`
-        .badge .dot.pulse {
-          animation: report-pulse 1.4s ease-out infinite;
-        }
-        @keyframes report-pulse {
-          0%   { opacity: 1; }
-          50%  { opacity: 0.35; }
-          100% { opacity: 1; }
-        }
-        .loading-panel {
-          position: relative;
-          border-radius: 16px;
-          padding: 56px 48px;
-          text-align: center;
-          overflow: hidden;
-          color: var(--color-midnight-ink);
-          background:
-            radial-gradient(386.06% 162.79% at -13.1926% -17.1008%,
-              rgb(232, 64, 13) 0%,
-              rgb(255, 238, 216) 26.1559%,
-              rgb(208, 178, 255) 84.1533%);
-          background-size: 180% 180%;
-          animation: loading-drift 14s ease-in-out infinite;
-          box-shadow: 0 1px 2px rgba(17,17,17,0.04), 0 12px 40px rgba(232,64,13,0.08);
-        }
-        @keyframes loading-drift {
-          0%   { background-position: 0% 0%; }
-          50%  { background-position: 100% 60%; }
-          100% { background-position: 0% 0%; }
-        }
-        @media (prefers-reduced-motion: reduce) {
-          .loading-panel { animation: none; }
-        }
-      `}</style>
-
-      {/* ===== Coach feedback section =====
-          Real h2, prose underneath. The headline is a serif pull-quote
-          immediately below the heading; the supporting summary follows
-          as paragraphs. No gold-rule box, no margin-note treatment —
-          just a clean section the eye reads top-to-bottom. */}
-      {hasCoach && (headline || summary) && (
-        <section className="mt-10" style={{ maxWidth: 780 }}>
-          <h2 className="text-heading">Coach feedback</h2>
-          {headline && (
-            <p
-              className="mt-4"
-              style={{
-                fontFamily: "var(--font-script)",
-                fontSize: 24,
-                fontWeight: 500,
-                lineHeight: 1.28,
-                letterSpacing: "-0.012em",
-                color: "var(--color-midnight-ink)",
-                margin: "16px 0 0",
-              }}
-            >
-              {headline}
-            </p>
-          )}
-          {summary && (
-            <div
-              style={{
-                marginTop: 14,
-                fontSize: 15.5,
-                lineHeight: 1.65,
-                color: "rgba(17,17,17,0.82)",
-              }}
-            >
-              {summary.split(/\n\n+/).map((para, i) => (
-                <p
-                  key={i}
-                  style={{ margin: i === 0 ? 0 : "12px 0 0" }}
-                >
-                  {para.trim()}
-                </p>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* ===== Pipeline still working ===== */}
-      {!pipelineDone && (
-        <div className="mt-10">
-          <div className="loading-panel" style={{ maxWidth: 720 }}>
-            <p className="text-subheading">
-              {hasTranscript
-                ? "Reading the transcript and writing your notes…"
-                : "Transcribing your recording — this usually takes about a minute."}
-            </p>
-            <p
-              className="text-body mt-3"
-              style={{ color: "rgba(17,17,17,0.62)" }}
-            >
-              This page refreshes itself — you don&rsquo;t need to do anything.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* ===== Your script + adjustments rail =====
-          The manuscript is the user's script with track-changes; the
-          rail to its right holds Coach's adjustments + observations on
-          what the user said. Lives under its own h2 so the page reads
-          as two clear sections: Coach feedback (prose) → Your script
-          (the document with annotations). */}
-      {pipelineDone && manuscriptSections.length > 0 && (
-        <section className="mt-12">
-          <h2 className="text-heading">Your script</h2>
-          <div className="mt-4">
-            <ManuscriptScript
-              speechId={speechId}
-              sessionId={sessionId}
-              mode={currentMode}
-              sections={manuscriptSections}
-              suggestedEdits={allEdits}
-              diffRows={diff}
-            />
-          </div>
-        </section>
-      )}
-
-      {/* Lifecycle "what's next" card. Renders below the manuscript so
-          the user finishes reading the report and lands on a single
-          contextual recommendation. The Apply-edits buttons in the
-          manuscript footer are still the right call when the user
-          wants to commit edits; the NextStepCard answers "where do I
-          go after this?" */}
-      {recommendation && (
-        <div className="mt-12" style={{ maxWidth: 760 }}>
-          <NextStepCard
-            recommendation={recommendation}
-            speechId={speechId}
-            variant="compact"
-          />
-        </div>
-      )}
-
-      {/* ===== Upgrade nudge — bottom of page, after value ===== */}
-      {showUpgrade && pipelineDone && (
-        <div className="mt-14" style={{ maxWidth: 760 }}>
-          <UpgradeCard
-            freeSessionsRemaining={freeSessionsRemaining}
-            speechId={speechId}
-            context="post-session"
-          />
-        </div>
-      )}
-    </div>
-  );
+  return <div style={{ paddingBottom: 128, maxWidth: 960 }}>
+    <Link href={`/app/speeches/${speechId}`} className="text-body-sm" style={{ color: "var(--color-muted-ash)" }}>← Back to {speechResult.data?.title ?? "your speech"}</Link>
+    <h1 className="text-heading-lg mt-4">Your rehearsal</h1>
+    <p className="text-body-sm mt-3" style={{ color: "var(--color-muted-ash)" }}>{MODE_LABEL[mode]} · {context?.sectionIds.length ? "Section practice" : "Full speech"}</p>
+    {alignmentUnavailable && <div role="status" className="card-bordered mt-6" style={{ padding: 20 }}>
+      <p className="text-body-sm">This script and recording are too long to compare safely. Your recording is still saved. Practice a shorter section for detailed script and recall feedback.</p>
+      <Link href={`/app/speeches/${speechId}`} className="btn-light mt-3">Choose a shorter section</Link>
+    </div>}
+    {!(alignmentUnavailable && !review) && <AutoRefresh sessionId={sessionId} stage={status.stage} metricsReady={!!review} retryable={status.retryable} errorCode={status.errorCode} />}
+    {review ? <div className="mt-8"><RehearsalReview review={review} audioUrl={playbackUrl ?? undefined} practiceHref={retryHref} comparison={comparison} pending={status.stage !== "complete" && status.stage !== "failed"} details={details} /></div>
+      : playbackUrl ? <div className="mt-6"><p className="text-body-sm mb-3">{alignmentUnavailable ? "Listen to your saved rehearsal." : "Listen while we prepare your feedback."}</p><audio controls src={playbackUrl} preload="metadata" aria-label="Your saved rehearsal" style={{ width: "100%" }} /></div> : null}
+    {status.stage === "complete" && <ReportConversion sessionId={sessionId} />}
+    {status.stage === "complete" && (entitlementResult.data?.plan ?? "free") === "free" && <div className="mt-12"><UpgradeCard freeSessionsRemaining={entitlementResult.data?.free_sessions_remaining ?? FREE_SESSION_LIMIT} speechId={speechId} context="post-session" /></div>}
+  </div>;
 }

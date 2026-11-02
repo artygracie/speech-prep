@@ -10,6 +10,7 @@
 // We intentionally do not persist a "phase" — we derive it on each
 // page load. See docs/lifecycle-coaching-prd.md for the full spec.
 
+import { isFullSpeechPractice } from "./rehearsal/practice";
 import type { SessionMode } from "./modes";
 import type { MemoryBand } from "./alignment";
 
@@ -593,11 +594,11 @@ export async function gatherSpeechSignals(
   // script_versions to recover `versionAtTime`.
   const { data: sessRows } = await supabase
     .from("sessions")
-    .select("id, mode, script_version_id, created_at")
+    .select("id, mode, script_version_id, created_at, practice_context")
     .eq("speech_id", speechId)
     .order("created_at", { ascending: false })
     .limit(20);
-  const sessionRows = (sessRows ?? []) as Array<{
+  const sessionRows = (sessRows ?? []).filter((session) => isFullSpeechPractice(session.practice_context)) as Array<{
     id: string;
     mode: string | null;
     script_version_id: string;

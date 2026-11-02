@@ -1,0 +1,25 @@
+.demo { width: 100%; text-align: left; }
+.framed { background: var(--color-canvas-white); border: 1px solid rgba(17,17,17,.1); border-radius: 12px; overflow: hidden; }
+.toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; padding: 16px 24px; background: var(--color-whisper-gray); border-bottom: 1px solid rgba(17,17,17,.08); }
+.title { font-size: 14px; font-weight: 500; }
+.switch { display: flex; gap: 4px; }
+.switch button { padding: 10px 14px; min-height: 44px; border-radius: 8px; font-size: 13px; transition: background 120ms ease; }
+.switch button[aria-pressed="true"] { background: white; box-shadow: 0 1px 2px rgba(17,17,17,.08); }
+.switch button:hover { background: var(--color-light-taupe); }
+.switch button:disabled { opacity: .5; cursor: not-allowed; }
+.switch button:focus-visible { outline: 2px solid #111; outline-offset: 2px; }
+.body { max-width: 760px; padding: 36px 40px 40px; margin: 0 auto; }
+.context { margin: 0 0 24px; color: var(--color-muted-ash); font-size: 14px; line-height: 1.65; max-width: 60ch; }
+.kicker { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--color-muted-ash); margin-bottom: 12px; }
+.heading { font-size: clamp(26px,3vw,38px); font-weight: 600; line-height: 1.12; letter-spacing: -.035em; margin-bottom: 16px; }
+.script { font-size: 20px; line-height: 1.8; margin: 28px 0; max-width: 55ch; }
+.recording { display: flex; gap: 20px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.recording span { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.recording i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); }
+.captured { background: var(--color-whisper-gray); padding: 20px; border-radius: 12px; font-size: 15px; line-height: 1.7; }
+.captured p { color: var(--color-muted-ash); margin: 4px 0 0; }
+.audio { width: 100%; margin-top: 24px; }
+.error { margin-top: 24px; color: #a82e16; font-size: 14px; line-height: 1.7; }
+.error button { margin-top: 12px; color: var(--color-midnight-ink); }
+.conversion { display: flex; justify-content: space-between; gap: 16px; align-items: center; border-top: 1px solid rgba(17,17,17,.1); margin-top: 28px; padding-top: 24px; font-size: 14px; }
+@media(max-width:600px) { .body { padding: 28px 20px; } .toolbar { padding: 12px 16px; } .title { width: 100%; } .switch { width: 100%; } .switch button { flex: 1; } .script { font-size: 18px; } .conversion { align-items: stretch; flex-direction: column; } .recording { align-items: stretch; flex-direction: column; } }

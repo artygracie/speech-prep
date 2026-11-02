@@ -22,7 +22,7 @@ export default function DemoPage() {
     >
       <header
         className="container-x py-5"
-        style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}
+        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}
       >
         <Link href="/" aria-label="SpeechPrep — home" className="inline-flex">
           <Image

@@ -11,22 +11,28 @@
 // a new device is reasonable. If we ever want server-side persistence we
 // can move this into the profiles table.
 
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 
 const STORAGE_KEY = "sp.recorderCoachSeen";
 
+function getSeen() {
+  try { return window.localStorage.getItem(STORAGE_KEY) === "1"; } catch { return false; }
+}
+function subscribe(notify: () => void) {
+  window.addEventListener("storage", notify);
+  window.addEventListener("recorder-coach-dismissed", notify);
+  return () => {
+    window.removeEventListener("storage", notify);
+    window.removeEventListener("recorder-coach-dismissed", notify);
+  };
+}
+
 export function FirstRunCoach() {
   const params = useSearchParams();
-  const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const isFirstRun = params.get("firstRun") === "1";
-    if (!isFirstRun) return;
-    if (window.localStorage.getItem(STORAGE_KEY) === "1") return;
-    setOpen(true);
-  }, [params]);
+  const [dismissed, setDismissed] = useState(false);
+  const seen = useSyncExternalStore(subscribe, getSeen, () => true);
+  const open = params.get("firstRun") === "1" && !seen && !dismissed;
 
   function dismiss() {
     try {
@@ -34,7 +40,8 @@ export function FirstRunCoach() {
     } catch {
       // Private mode etc. — silent.
     }
-    setOpen(false);
+    setDismissed(true);
+    window.dispatchEvent(new Event("recorder-coach-dismissed"));
   }
 
   if (!open) return null;

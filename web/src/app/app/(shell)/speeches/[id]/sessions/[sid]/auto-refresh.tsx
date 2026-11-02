@@ -1,87 +1,90 @@
 "use client";
 
-// Auto-refresh while the report is still landing.
-//
-// The session report is server-rendered. When the user lands on it
-// immediately after stopping a recording, the transcript and coach
-// haven't necessarily finished yet — we render the page in a polite
-// "transcribing…" state and historically asked the user to refresh.
-//
-// This component polls the page in the background instead. It calls
-// router.refresh() on a 3-second interval as long as `done` is false,
-// which re-runs the server component and pulls fresh DB state. Once
-// the data lands, the parent stops rendering this component and the
-// polling stops.
-//
-// We also fire two kinds of wake-ups:
-//
-//   1. /api/sessions/wake when we suspect the transcribe job got lost
-//      (uploaded > 60s with no transcript).
-//   2. /api/coach/run directly when the transcript has landed but no
-//      ai_reports row exists yet. This is the path the user is on
-//      most of the time — Deepgram landed the transcript fast, and
-//      now we need the coach to write its notes. We call coach/run
-//      here rather than going through the wake handler because the
-//      wake handler used to fire-and-forget the coach inner fetch,
-//      which Vercel serverless kills when the wake handler returns.
-
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { processingFailureMessage, type ProcessingStatus } from "@/lib/processing-status";
 
-type Props = {
+/** Poll only the tiny status resource; refresh server data at useful checkpoints. */
+export function AutoRefresh({ sessionId, stage, metricsReady, retryable = true, errorCode = null }: {
   sessionId: string;
-  // True when the report data has fully landed. Parent decides this.
-  done: boolean;
-  // True if we suspect the transcribe job got lost. Parent decides
-  // — typically based on session age + status.
-  suspectedStuck: boolean;
-  // True when the transcript exists but no ai_reports row does. We
-  // fire the coach route directly when this is true.
-  needsCoach: boolean;
-};
-
-export function AutoRefresh({
-  sessionId,
-  done,
-  suspectedStuck,
-  needsCoach,
-}: Props) {
+  stage: ProcessingStatus["stage"];
+  metricsReady: boolean;
+  retryable?: boolean;
+  errorCode?: string | null;
+}) {
   const router = useRouter();
-  const wakeUpFiredRef = useRef(false);
-  const coachFiredRef = useRef(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [restart, setRestart] = useState(0);
 
   useEffect(() => {
-    if (done) return;
+    if (stage === "complete" || (stage === "failed" && !retrying)) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let count = 0;
+    let failures = 0;
+    const poll = async () => {
+      try {
+        const response = await fetch(`/api/sessions/status?session_id=${encodeURIComponent(sessionId)}`, {
+          signal: controller.signal, cache: "no-store",
+        });
+        if (!response.ok) throw new Error("Status unavailable");
+        const result = await response.json() as ProcessingStatus;
+        failures = 0;
+        if (result.stage === "complete" || result.stage === "failed" || (!metricsReady && result.review?.analysis)) {
+          setRetrying(false);
+          router.refresh();
+          return;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        failures += 1;
+      }
+      count += 1;
+      if (count >= 100 || failures >= 5) {
+        setMessage("Your recording is saved. Processing can continue while you leave this page. Check again when you are ready.");
+        return;
+      }
+      timer = setTimeout(poll, Math.min(10_000, 1500 * Math.max(1, failures)));
+    };
+    timer = setTimeout(poll, 1000);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [sessionId, stage, metricsReady, router, restart, retrying]);
 
-    // Arm 1: re-fire the transcribe job if it looks stuck.
-    if (suspectedStuck && !wakeUpFiredRef.current) {
-      wakeUpFiredRef.current = true;
-      void fetch("/api/sessions/wake", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId }),
-      }).catch(() => { /* swallow — the next refresh will tell us */ });
-    }
-
-    // Arm 2: fire the coach route directly. Once per page load —
-    // the route is idempotent (no-ops if a report already exists),
-    // so re-firing on subsequent mounts is harmless. We don't await
-    // because the coach call itself can take 15-30s and we don't
-    // want to block the polling.
-    if (needsCoach && !coachFiredRef.current) {
-      coachFiredRef.current = true;
-      void fetch("/api/coach/run", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId }),
-      }).catch(() => { /* swallow — failure shows up as no report */ });
-    }
-
-    const interval = setInterval(() => {
+  async function retry() {
+    setSubmitting(true);
+    setMessage(null);
+    try {
+      const response = await fetch("/api/sessions/process", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, retry: true }),
+      });
+      if (!response.ok) throw new Error("Retry unavailable");
+      setRetrying(true);
       router.refresh();
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [done, suspectedStuck, needsCoach, sessionId, router]);
+      setRestart((value) => value + 1);
+    } catch {
+      setRetrying(false);
+      setMessage("We could not restart processing. Your recording is still saved. Try again shortly.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
-  return null;
+  if (stage === "complete") return null;
+  return (
+    <div role="status" className="mt-6 text-body-sm" style={{ color: "var(--color-muted-ash)" }}>
+      <p>{message ?? (retrying || submitting ? "Retrying your saved recording…" : stage === "failed"
+        ? processingFailureMessage(errorCode)
+        : metricsReady ? "Your measurements are ready. Choosing one useful thing to practice…"
+        : "Your recording is saved. Preparing the first measurements…")}</p>
+      {(stage === "failed" || message) && (
+        <div className="mt-3 flex gap-3 flex-wrap">
+          {retryable && <button className="btn-light" type="button" disabled={retrying || submitting} onClick={retry}>Retry feedback</button>}
+          <button className="btn-ghost" type="button" onClick={() => { setMessage(null); setRestart((value) => value + 1); router.refresh(); }}>Check again</button>
+        </div>
+      )}
+    </div>
+  );
 }

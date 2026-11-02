@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "measuredAt": "2026-11-02T19:07:40.865Z",
+  "provenance": "synthetic-signal",
+  "algorithm": "recorded-audio-v1",
+  "humanCoachingValidated": false,
+  "results": [
+    {
+      "id": "steady-pitch",
+      "analysis": {
+        "version": 1,
+        "source": "recorded-audio",
+        "status": "available",
+        "reason": null,
+        "durationMs": 4000,
+        "sampleRate": 8000,
+        "capture": {
+          "autoGainControl": false,
+          "noiseSuppression": false,
+          "echoCancellation": false
+        },
+        "clippedFraction": 0,
+        "voicedFraction": 1,
+        "windows": [
+          {
+            "startMs": 0,
+            "endMs": 4000,
+            "voicedMs": 4000,
+            "voicedFraction": 1,
+            "periodicity": 0.9980457764340623,
+            "pitchLowHz": 180.01671541113467,
+            "pitchHighHz": 180.01671541113467,
+            "pitchSpreadSemitones": 0,
+            "rmsDb": -16.989982261154086,
+            "energyDeltaDb": 0
+          }
+        ]
+      },
+      "measurementMs": 10,
+      "knownSignalPass": true,
+      "annotation": null
+    },
+    {
+      "id": "varying-pitch",
+      "analysis": {
+        "version": 1,
+        "source": "recorded-audio",
+        "status": "available",
+        "reason": null,
+        "durationMs": 4000,
+        "sampleRate": 8000,
+        "capture": {
+          "autoGainControl": false,
+          "noiseSuppression": false,
+          "echoCancellation": false
+        },
+        "clippedFraction": 0,
+        "voicedFraction": 1,
+        "windows": [
+          {
+            "startMs": 0,
+            "endMs": 4000,
+            "voicedMs": 4000,
+            "voicedFraction": 1,
+            "periodicity": 0.9992682177120525,
+            "pitchLowHz": 148.03099994279393,
+            "pitchHighHz": 257.7495126073722,
+            "pitchSpreadSemitones": 9.60084443698145,
+            "rmsDb": -16.990422869838607,
+            "energyDeltaDb": -0.012662825799626631
+          }
+        ]
+      },
+      "measurementMs": 4,
+      "knownSignalPass": true,
+      "annotation": null
+    },
+    {
+      "id": "falling-level",
+      "analysis": {
+        "version": 1,
+        "source": "recorded-audio",
+        "status": "available",
+        "reason": null,
+        "durationMs": 4000,
+        "sampleRate": 8000,
+        "capture": {
+          "autoGainControl": false,
+          "noiseSuppression": false,
+          "echoCancellation": false
+        },
+        "clippedFraction": 0,
+        "voicedFraction": 1,
+        "windows": [
+          {
+            "startMs": 0,
+            "endMs": 4000,
+            "voicedMs": 4000,
+            "voicedFraction": 1,
+            "periodicity": 0.9980454458518869,
+            "pitchLowHz": 180.01656283643104,
+            "pitchHighHz": 180.01663625945454,
+            "pitchSpreadSemitones": 0.000007061150950510847,
+            "rmsDb": -23.01046789106145,
+            "energyDeltaDb": -12.041051340258093
+          }
+        ]
+      },
+      "measurementMs": 4,
+      "knownSignalPass": true,
+      "annotation": null
+    },
+    {
+      "id": "silence",
+      "analysis": {
+        "version": 1,
+        "source": "recorded-audio",
+        "status": "insufficient",
+        "reason": "insufficient-voice",
+        "durationMs": 4000,
+        "sampleRate": 8000,
+        "capture": {
+          "autoGainControl": false,
+          "noiseSuppression": false,
+          "echoCancellation": false
+        },
+        "clippedFraction": 0,
+        "voicedFraction": 0,
+        "windows": []
+      },
+      "measurementMs": 3,
+      "knownSignalPass": true,
+      "annotation": null
+    }
+  ]
+}

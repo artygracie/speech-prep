@@ -1,0 +1,343 @@
+{
+  "words": [
+    {
+      "word": "For",
+      "startMs": 0,
+      "endMs": 320,
+      "confidence": 0.9970703
+    },
+    {
+      "word": "those",
+      "startMs": 320,
+      "endMs": 480,
+      "confidence": 1.0
+    },
+    {
+      "word": "who",
+      "startMs": 480,
+      "endMs": 720,
+      "confidence": 1.0
+    },
+    {
+      "word": "don't",
+      "startMs": 720,
+      "endMs": 1040,
+      "confidence": 1.0
+    },
+    {
+      "word": "know",
+      "startMs": 1040,
+      "endMs": 1200,
+      "confidence": 1.0
+    },
+    {
+      "word": "me,",
+      "startMs": 1200,
+      "endMs": 1760,
+      "confidence": 0.99560547
+    },
+    {
+      "word": "I'm",
+      "startMs": 1760,
+      "endMs": 2000,
+      "confidence": 1.0
+    },
+    {
+      "word": "Danny.",
+      "startMs": 2000,
+      "endMs": 2720,
+      "confidence": 0.9707031
+    },
+    {
+      "word": "Tom",
+      "startMs": 3200,
+      "endMs": 3520,
+      "confidence": 0.67285156
+    },
+    {
+      "word": "and",
+      "startMs": 3520,
+      "endMs": 3760,
+      "confidence": 0.9951172
+    },
+    {
+      "word": "I",
+      "startMs": 3760,
+      "endMs": 3920,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "met",
+      "startMs": 3920,
+      "endMs": 4160,
+      "confidence": 1.0
+    },
+    {
+      "word": "the",
+      "startMs": 4160,
+      "endMs": 4320,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "first",
+      "startMs": 4320,
+      "endMs": 4560,
+      "confidence": 1.0
+    },
+    {
+      "word": "week",
+      "startMs": 4560,
+      "endMs": 4880,
+      "confidence": 1.0
+    },
+    {
+      "word": "of",
+      "startMs": 4880,
+      "endMs": 5040,
+      "confidence": 1.0
+    },
+    {
+      "word": "university",
+      "startMs": 5040,
+      "endMs": 5920,
+      "confidence": 0.9873047
+    },
+    {
+      "word": "when",
+      "startMs": 5920,
+      "endMs": 6320,
+      "confidence": 0.7026367
+    },
+    {
+      "word": "he",
+      "startMs": 6320,
+      "endMs": 6480,
+      "confidence": 1.0
+    },
+    {
+      "word": "knocked",
+      "startMs": 6480,
+      "endMs": 6800,
+      "confidence": 1.0
+    },
+    {
+      "word": "on",
+      "startMs": 6800,
+      "endMs": 6960,
+      "confidence": 1.0
+    },
+    {
+      "word": "my",
+      "startMs": 6960,
+      "endMs": 7200,
+      "confidence": 1.0
+    },
+    {
+      "word": "door",
+      "startMs": 7200,
+      "endMs": 7440,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "at",
+      "startMs": 7440,
+      "endMs": 7600,
+      "confidence": 0.97265625
+    },
+    {
+      "word": "two",
+      "startMs": 7600,
+      "endMs": 7760,
+      "confidence": 1.0
+    },
+    {
+      "word": "in",
+      "startMs": 7760,
+      "endMs": 8000,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "the",
+      "startMs": 8000,
+      "endMs": 8080,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "morning",
+      "startMs": 8080,
+      "endMs": 8400,
+      "confidence": 1.0
+    },
+    {
+      "word": "to",
+      "startMs": 8400,
+      "endMs": 8640,
+      "confidence": 1.0
+    },
+    {
+      "word": "ask",
+      "startMs": 8640,
+      "endMs": 8880,
+      "confidence": 1.0
+    },
+    {
+      "word": "if",
+      "startMs": 8880,
+      "endMs": 9040,
+      "confidence": 1.0
+    },
+    {
+      "word": "I",
+      "startMs": 9040,
+      "endMs": 9280,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "owned",
+      "startMs": 9280,
+      "endMs": 9440,
+      "confidence": 0.9921875
+    },
+    {
+      "word": "a",
+      "startMs": 9440,
+      "endMs": 9600,
+      "confidence": 0.9941406
+    },
+    {
+      "word": "screwdriver.",
+      "startMs": 9600,
+      "endMs": 10640,
+      "confidence": 0.99108887
+    },
+    {
+      "word": "I",
+      "startMs": 10640,
+      "endMs": 10800,
+      "confidence": 1.0
+    },
+    {
+      "word": "did",
+      "startMs": 10800,
+      "endMs": 11040,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "not.",
+      "startMs": 11040,
+      "endMs": 11600,
+      "confidence": 0.9890137
+    },
+    {
+      "word": "Uh,",
+      "startMs": 11680,
+      "endMs": 12080,
+      "confidence": 0.7741699
+    },
+    {
+      "word": "we",
+      "startMs": 12080,
+      "endMs": 12480,
+      "confidence": 0.9951172
+    },
+    {
+      "word": "spent",
+      "startMs": 12480,
+      "endMs": 12800,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "the",
+      "startMs": 12800,
+      "endMs": 12960,
+      "confidence": 1.0
+    },
+    {
+      "word": "next",
+      "startMs": 12960,
+      "endMs": 13200,
+      "confidence": 1.0
+    },
+    {
+      "word": "hour",
+      "startMs": 13200,
+      "endMs": 13520,
+      "confidence": 1.0
+    },
+    {
+      "word": "trying",
+      "startMs": 13520,
+      "endMs": 13920,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "to",
+      "startMs": 13920,
+      "endMs": 14160,
+      "confidence": 1.0
+    },
+    {
+      "word": "take",
+      "startMs": 14160,
+      "endMs": 14400,
+      "confidence": 1.0
+    },
+    {
+      "word": "a",
+      "startMs": 14400,
+      "endMs": 14560,
+      "confidence": 0.9970703
+    },
+    {
+      "word": "bed",
+      "startMs": 14560,
+      "endMs": 14800,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "frame",
+      "startMs": 14800,
+      "endMs": 15120,
+      "confidence": 0.97265625
+    },
+    {
+      "word": "apart",
+      "startMs": 15120,
+      "endMs": 15520,
+      "confidence": 0.99902344
+    },
+    {
+      "word": "with,",
+      "startMs": 15520,
+      "endMs": 15760,
+      "confidence": 0.8195801
+    },
+    {
+      "word": "um,",
+      "startMs": 16019,
+      "endMs": 16499,
+      "confidence": 0.9633789
+    },
+    {
+      "word": "a",
+      "startMs": 16499,
+      "endMs": 16819,
+      "confidence": 1.0
+    },
+    {
+      "word": "butter",
+      "startMs": 16819,
+      "endMs": 17139,
+      "confidence": 0.9980469
+    },
+    {
+      "word": "knife.",
+      "startMs": 17139,
+      "endMs": 17539,
+      "confidence": 0.98950195
+    }
+  ],
+  "durationMs": 17604,
+  "provenance": "Synthesized sample voice, transcribed with Deepgram nova-3. Not a customer recording.",
+  "transcriptionMs": 830
+}

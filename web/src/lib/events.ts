@@ -14,6 +14,13 @@ export const EVENT_NAMES = [
   "report_delivered", // ai_reports row written (WS-A via trackReportDelivered)
   "report_viewed", // session report page rendered with the report present
 
+  // Bounded rehearsal interaction events (no recording content or URLs).
+  "rehearsal_first_result",
+  "rehearsal_final_result",
+  "rehearsal_evidence_play",
+  "rehearsal_practice_click",
+  "demo_retry",
+
   // Monetization
   "checkout_opened", // Stripe checkout session created (WS-B via trackCheckoutOpened)
   "purchase_completed", // billing success page, verified against Stripe

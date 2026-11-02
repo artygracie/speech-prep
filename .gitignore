@@ -31,3 +31,4 @@ pnpm-lock.yaml.bak
 
 # Local Claude Code state
 .claude/
+.vercel

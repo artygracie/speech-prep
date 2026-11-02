@@ -9,9 +9,9 @@
 //                           free sessions and has no paid entitlement.
 //   2. finalizeSession    — call when MediaRecorder yields its final blob.
 //                           Updates the session row with audio metadata and
-//                           kicks off the transcription edge function in the
+//                           enqueues durable processing in the
 //                           background. The session credit is NOT debited
-//                           here — /api/coach/run debits on report delivery,
+//                           here — the worker debits atomically on report delivery,
 //                           so failed runs never burn a free session.
 //   3. deleteSession      — destructive cleanup; removes audio + row.
 //
@@ -19,7 +19,15 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { asJson, UUID_PATTERN, MAX_RECORDING_BYTES, MAX_RECORDING_MS, AUDIO_MIME_EXTENSIONS } from "@/lib/processing-jobs";
+import { processRehearsal } from "@/lib/session-processing";
+import { parseAudioDelivery } from "@/lib/rehearsal/audio-evidence";
 import { createClient } from "@/lib/supabase/server";
+
+import { parsePracticeContext, scopePracticeSections } from "@/lib/rehearsal/practice";
+import type { PracticeContext } from "@/lib/rehearsal/types";
 
 const BUCKET = "recordings";
 
@@ -41,15 +49,6 @@ export async function abandonSession(sessionId: string): Promise<void> {
     .eq("status", "recording"); // only flip from 'recording'; don't clobber an in-progress upload
 }
 
-function extFor(mime: string): string {
-  if (mime.includes("webm")) return "webm";
-  if (mime.includes("mp4")) return "m4a";
-  if (mime.includes("ogg")) return "ogg";
-  if (mime.includes("wav")) return "wav";
-  if (mime.includes("mpeg")) return "mp3";
-  return "bin";
-}
-
 // Discriminated result so the client can branch cleanly. Server actions
 // in Next 16 surface uncaught throws as opaque 500s; returning a result
 // lets the recorder show a paywall CTA without seeing a server error.
@@ -58,11 +57,13 @@ export type CreateSessionResult =
   | { ok: false; reason: "paywall_no_sessions"; message: string }
   | { ok: false; reason: "paywall_wrong_speech"; message: string }
   | { ok: false; reason: "speech_not_found"; message: string }
-  | { ok: false; reason: "internal"; message: string };
+  | { ok: false; reason: "internal"; message: string }
+  | { ok: false; reason: "invalid_practice"; message: string };
 
 export async function createSession(
   speechId: string,
   mode: "with-script" | "freestyle",
+  practice?: { context: PracticeContext; scriptVersionId: string },
 ): Promise<CreateSessionResult> {
   try {
     const supabase = await createClient();
@@ -70,6 +71,10 @@ export async function createSession(
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) redirect("/login");
+
+    if (mode !== "with-script" && mode !== "freestyle") {
+      return { ok: false, reason: "invalid_practice", message: "Choose a valid practice mode." };
+    }
 
     // ---------- Profile guarantee ----------
     // The auth → profile trigger should run at signup, but if it ever
@@ -139,6 +144,28 @@ export async function createSession(
       return { ok: false, reason: "internal", message: "Couldn't load script version." };
     }
 
+    let practiceContext: PracticeContext | null;
+    try {
+      practiceContext = parsePracticeContext(practice?.context);
+      if (practice && practice.scriptVersionId !== ver.id) {
+        throw new Error("Your script changed. Reload the recorder before starting this practice.");
+      }
+      const { data: scopeSections, error: scopeError } = await supabase.from("sections")
+        .select("id").eq("script_version_id", ver.id);
+      if (scopeError || !scopeSections?.length) throw new Error("Could not load the practice sections.");
+      scopePracticeSections(scopeSections, practiceContext);
+      if (practiceContext?.sourceSessionId) {
+        const { data: source } = await supabase.from("sessions")
+          .select("speech_id, script_version_id, mode, user_id")
+          .eq("id", practiceContext.sourceSessionId).eq("user_id", user.id).maybeSingle();
+        if (!source || source.speech_id !== speechId) throw new Error("The earlier recording could not be found.");
+        if (source.script_version_id !== ver.id) throw new Error("Your script changed since that recording. Choose a section from your latest script.");
+        // Mode changes are allowed; the comparison explains why no delta is shown.
+      }
+    } catch (error) {
+      return { ok: false, reason: "invalid_practice", message: error instanceof Error ? error.message : "Invalid practice context." };
+    }
+
     const { data: session, error: sessErr } = await supabase
       .from("sessions")
       .insert({
@@ -148,6 +175,7 @@ export async function createSession(
         mode,
         status: "recording",
         tags: [],
+        practice_context: practiceContext,
       })
       .select("id")
       .single();
@@ -172,78 +200,38 @@ export async function createSession(
 
 export async function finalizeSession(args: {
   sessionId: string;
-  audioPath: string;       // {user_id}/{session_id}.{ext} — already uploaded by client
+  audioPath: string;
   audioMime: string;
   audioBytes: number;
   durationMs: number;
   tags: { kind: string; atMs: number }[];
+  audioAnalysis?: unknown;
 }): Promise<void> {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/login");
-
-  // Owner check (RLS will also enforce).
-  const { data: existing } = await supabase
-    .from("sessions")
-    .select("id, user_id, speech_id")
-    .eq("id", args.sessionId)
-    .single();
-  if (!existing || existing.user_id !== user.id) throw new Error("Session not found");
-
-  // Update the session.
-  const { error: upErr } = await supabase
-    .from("sessions")
-    .update({
-      audio_path: args.audioPath,
-      audio_mime: args.audioMime,
-      audio_bytes: args.audioBytes,
-      duration_ms: args.durationMs,
-      tags: args.tags,
-      status: "uploaded",
-    })
-    .eq("id", args.sessionId);
-  if (upErr) throw upErr;
-
-  // NOTE: no credit debit here. sessions_used is bumped by
-  // /api/coach/run once the report actually lands (guarded by
-  // sessions.debited_at so it can only happen once per session).
-
-  // Kick off transcription. We don't await — it can run in the background.
-  // For now this is a stub that logs; the real edge function lands when
-  // the Deepgram secret is set.
-  void requestTranscription(args.sessionId);
-
-  revalidatePath(`/app/speeches/${existing.speech_id}`);
-  revalidatePath(`/app/speeches/${existing.speech_id}/sessions/${args.sessionId}`);
-}
-
-// Best-effort fire-and-forget. If the edge function isn't deployed yet
-// (which is the state until the user adds DEEPGRAM_API_KEY as a secret),
-// this just no-ops and the session stays in 'uploaded' status.
-async function requestTranscription(sessionId: string): Promise<void> {
-  try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    if (!supabaseUrl) return;
-    const fnUrl = `${supabaseUrl}/functions/v1/transcribe`;
-    // The edge function requires the shared pipeline secret — it's no
-    // longer an open endpoint. It uses the service role key server-to-
-    // server, so no user JWT is forwarded.
-    await fetch(fnUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-coach-trigger": process.env.COACH_TRIGGER_SECRET ?? "",
-      },
-      body: JSON.stringify({ session_id: sessionId }),
-      // Don't block on a slow ASR.
-      signal: AbortSignal.timeout(2000),
-    });
-  } catch {
-    // Edge function not deployed yet, or timed out kicking off — it's
-    // okay, the session sits as 'uploaded' until the next attempt.
+  const mime = args.audioMime.split(";")[0].trim();
+  const extension = AUDIO_MIME_EXTENSIONS[mime];
+  if (!UUID_PATTERN.test(args.sessionId) || !extension ||
+    args.audioPath !== `${user.id}/${args.sessionId}.${extension}` ||
+    !Number.isSafeInteger(args.audioBytes) || args.audioBytes < 1 || args.audioBytes > MAX_RECORDING_BYTES ||
+    !Number.isSafeInteger(args.durationMs) || args.durationMs < 1 || args.durationMs > MAX_RECORDING_MS ||
+    !Array.isArray(args.tags) || args.tags.length > 1000 || args.tags.some((tag) =>
+      typeof tag.kind !== "string" || tag.kind.length > 80 || !Number.isFinite(tag.atMs) || tag.atMs < 0 || tag.atMs > args.durationMs)) {
+    throw new Error("Invalid recording metadata. Please record again.");
   }
+  const acoustic = parseAudioDelivery(args.audioAnalysis, args.durationMs);
+  // Ownership, immutability, upload existence and enqueue are one database transaction.
+  const { data: speechId, error } = await createAdminClient().rpc("finalize_rehearsal", {
+    p_session_id: args.sessionId, p_user_id: user.id, p_audio_path: args.audioPath,
+    p_audio_mime: mime, p_audio_bytes: args.audioBytes, p_duration_ms: args.durationMs,
+    p_tags: asJson(args.tags), p_audio_analysis: asJson(acoustic),
+  });
+  if (error || !speechId) throw new Error("We couldn't save this recording. Please try uploading it again.");
+  // after() provides the fast path. The persisted queue and scheduled drain recover interrupted work.
+  after(async () => { await processRehearsal(args.sessionId); });
+  revalidatePath(`/app/speeches/${speechId}`);
+  revalidatePath(`/app/speeches/${speechId}/sessions/${args.sessionId}`);
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

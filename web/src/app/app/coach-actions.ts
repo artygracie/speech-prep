@@ -9,6 +9,8 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { practiceHref } from "@/lib/rehearsal/practice";
+import { resolveMode } from "@/lib/modes";
 import { mergeSuggestedEdits } from "@/lib/paraphrase-suggestions";
 
 type SuggestedEdit = {
@@ -315,7 +317,7 @@ export async function applySuggestionsAndRecord(
 
   const { data: session } = await supabase
     .from("sessions")
-    .select("speech_id, user_id")
+    .select("speech_id, user_id, mode, script_version_id")
     .eq("id", sessionId)
     .single();
   if (!session || session.user_id !== user.id) throw new Error("Session not found");
@@ -332,15 +334,26 @@ export async function applySuggestionsAndRecord(
     fromV = newVersion;
   }
 
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({ mode: resolveMode(session.mode) });
   if (fromV != null) params.set("from_v", String(fromV));
   if (drillIds.length > 0) params.set("drilling", "1");
   // Section targeting precedence: explicit caller arg > first drill's section.
-  const targetSection = practicingSectionId ?? drillSectionId;
+  let targetSection = practicingSectionId ?? drillSectionId;
+  if (fromV != null && targetSection) {
+    // A save creates new section IDs. Preserve the chosen section by position.
+    const { data: original } = await supabase.from("sections").select("position")
+      .eq("id", targetSection).eq("script_version_id", session.script_version_id).maybeSingle();
+    const { data: version } = await supabase.from("script_versions").select("id")
+      .eq("speech_id", session.speech_id).eq("v", fromV).single();
+    const { data: replacement } = original && version
+      ? await supabase.from("sections").select("id").eq("script_version_id", version.id).eq("position", original.position).maybeSingle()
+      : { data: null };
+    if (!replacement) throw new Error("The edited practice section could not be found. Open your latest script.");
+    targetSection = replacement.id;
+  }
   if (targetSection) params.set("section", targetSection);
-  // Always include the source session id so the recorder can show the
-  // "Recording vN — applied edits since vN-1" banner.
-  params.set("from_session", sessionId);
+  // Only unchanged scripts can compare against the source recording.
+  if (fromV == null) params.set("from_session", sessionId);
 
   redirect(`/app/speeches/${session.speech_id}/record?${params.toString()}`);
 }
@@ -457,7 +470,7 @@ export async function applyDrillSuggestion(
 
   const { data: session } = await supabase
     .from("sessions")
-    .select("speech_id, user_id")
+    .select("speech_id, user_id, mode")
     .eq("id", sessionId)
     .single();
   if (!session || session.user_id !== user.id) throw new Error("Session not found");
@@ -468,11 +481,10 @@ export async function applyDrillSuggestion(
     [drillId],
   );
 
-  const params = new URLSearchParams();
-  params.set("drilling", "1");
-  params.set("from_session", sessionId);
-  if (drillSectionId) params.set("section", drillSectionId);
-  redirect(`/app/speeches/${session.speech_id}/record?${params.toString()}`);
+  if (!drillSectionId) throw new Error("The practice section could not be found.");
+  redirect(practiceHref({ speechId: session.speech_id, sourceSessionId: sessionId,
+    sectionId: drillSectionId, mode: resolveMode(session.mode),
+    goal: session.mode === "freestyle" ? "memory" : "delivery" }));
 }
 
 // Resolve the merged edit list for a session and split accepted ids by
@@ -716,11 +728,15 @@ export async function practiceSection(
   const supabase = await createClient();
   const { data: session } = await supabase
     .from("sessions")
-    .select("speech_id, user_id")
+    .select("speech_id, user_id, mode, script_version_id")
     .eq("id", sessionId)
     .single();
   if (!session) throw new Error("Session not found");
   // Note: ownership is enforced by RLS; the .single() would have
   // returned null if this user doesn't own the session.
-  redirect(`/app/speeches/${session.speech_id}/record?section=${sectionId}`);
+  const { data: section } = await supabase.from("sections").select("id")
+    .eq("id", sectionId).eq("script_version_id", session.script_version_id).maybeSingle();
+  if (!section) throw new Error("The practice section could not be found.");
+  redirect(practiceHref({ speechId: session.speech_id, sourceSessionId: sessionId, sectionId,
+    mode: resolveMode(session.mode), goal: session.mode === "freestyle" ? "memory" : "delivery" }));
 }
