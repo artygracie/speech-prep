@@ -1,6 +1,6 @@
 # Rehearsal coach implementation plan
 
-Status: implemented locally; production release and human validation gates remain. Owner: Codex with Gracie. Updated November 2, 2026.
+Status: deployed and hosted verification passed November 2, 2026. Real-speaker calibration remains open; see `docs/verification/production-release.md`. Owner: Codex with Gracie. Updated November 2, 2026.
 
 ## Outcome and authorization
 

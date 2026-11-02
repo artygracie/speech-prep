@@ -1,5 +1,7 @@
 # Rehearsal coach: implementation handoff
 
+**Release update:** deployed and verified November 2, 2026, following explicit user authorization. The original local handoff below is retained as history; current status and remaining limits are in `production-release.md`.
+
 November 2, 2026. Built locally in `codex/rehearsal-coach`, isolated worktree `/Users/gracewilliams/Projects/speech-prep-rehearsal`. Original checkout preserved. Not deployed, migrated, merged or published.
 
 ## Product behavior

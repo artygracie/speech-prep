@@ -1,0 +1,19 @@
+{
+  "checkedAt": "2026-11-02T19:40:54.451Z",
+  "base": "https://www.speechprep.ai",
+  "scheduledRecoveryMs": 49564,
+  "job": {
+    "status": "complete",
+    "stage": "coaching",
+    "last_error_code": null,
+    "attempt_count": 1,
+    "metrics_ready_at": "2026-11-02T19:40:46.498501+00:00",
+    "completed_at": "2026-11-02T19:40:48.600602+00:00"
+  },
+  "coachOrigin": "coach",
+  "fillerCount": 2,
+  "statusProtected": true,
+  "immutableStorage": true,
+  "creditsAfterConcurrentWake": 1,
+  "fixture": "synthetic public demo; isolated temporary user"
+}

@@ -1,11 +1,11 @@
 # Rehearsal processing operations
 
-Status: implemented and verified locally; not migrated or deployed to production.
+Status: deployed to production November 2, 2026. Hosted demo, authenticated recorder, owner access, immutable Storage, exactly-once debit and independent scheduled recovery passed. See `docs/verification/production-release.md`.
 
 ## Release sequence
 
 1. Back up the database and inspect existing queued/transcribing/coaching sessions. Coordinate a short recording maintenance window; do not leave the old edge worker processing while switching workers.
-2. Apply `web/supabase/migrations/20260920175943_rehearsal_processing.sql` through the normal reviewed migration process. It adds checkpoint/job/quota tables, service-only transactional RPCs, immutable recording rules, owner-only job reads, and practice-context guards. It preserves existing reports. Regenerate Supabase types against the migrated deployment and review the diff; checked-in types include the local migration contract.
+2. Apply `web/supabase/migrations/20261102193736_rehearsal_processing.sql` through the normal reviewed migration process. It adds checkpoint/job/quota tables, service-only transactional RPCs, immutable recording rules, owner-only job reads, and practice-context guards. It preserves existing reports. Regenerate Supabase types against the migrated deployment and review the diff; checked-in types include the local migration contract.
 3. Set Vercel server secrets: `SUPABASE_SERVICE_ROLE_KEY`, `DEEPGRAM_API_KEY`, `ANTHROPIC_API_KEY`, `DEMO_RATE_LIMIT_SECRET`, and `CRON_SECRET`. Public Supabase URL/anon key remain required. The demo fails closed without its quota database/key. Worker secrets must never enter client bundles.
 4. Deploy the Next application with a 120-second function allowance. Install the one-minute `/api/sessions/recover` schedule in `web/vercel.json`. Verify the hosting plan supports minute-level cron; otherwise configure an external minute scheduler with exact `Authorization: Bearer <CRON_SECRET>`. Do not silently fall back to daily recovery. Preview deployments generally do not run Vercel cron; exercise the endpoint with a preview-only scheduler during acceptance.
 5. Retire the old `transcribe` edge worker (the checked-in function is a 410 tombstone). The legacy `/api/coach/run` now accepts owner-authenticated requests only, so old edge-trigger calls will not process. Reconcile any pre-migration interrupted sessions by owner-authorized enqueue or reviewed service-role calls to `enqueue_rehearsal`; never rerun/debit completed reports.
@@ -27,7 +27,7 @@ Demo reservations use independent report/token buckets, HMAC IP identifiers, hou
 
 ## Verification evidence
 
-`pnpm --dir web test:db` launches and destroys a temporary native PostgreSQL cluster with no external database connection. It applies every migration against a minimal Supabase auth/storage schema and exercises 39 checks, including concurrent lease claims, stale-worker fencing, explicit debit-failure rollback, concurrent exactly-once credit accounting, retry exhaustion, user/anonymous RPC denial, owner RLS, immutable uploads, current-version/scope ownership, and concurrent demo quota reservations. This verifies PostgreSQL semantics; it does not substitute for deployed Supabase Storage HTTP smoke tests.
+`pnpm --dir web test:db` launches and destroys a temporary native PostgreSQL cluster with no external database connection. It applies every migration against a minimal Supabase auth/storage schema and exercises 49 checks, including concurrent lease claims, stale-worker fencing, explicit debit-failure rollback, concurrent exactly-once credit accounting, retry exhaustion, user/anonymous RPC denial, owner RLS, immutable uploads, current-version/scope ownership, and concurrent demo quota reservations. This verifies PostgreSQL semantics; it does not substitute for deployed Supabase Storage HTTP smoke tests.
 
 Unit tests cover owner authorization and durable enqueue, checkpoint-before-coaching, retry without retranscription, sanitized vendor failures, no-speech failure, stale-worker abort, secret-protected recovery, and fail-closed demo quota behavior. Run `pnpm --dir web test`, `pnpm --dir web exec tsc --noEmit`, and the repository production build before release.
 

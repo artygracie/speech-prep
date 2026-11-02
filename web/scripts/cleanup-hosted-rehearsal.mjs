@@ -1,0 +1,20 @@
+import{createClient}from'@supabase/supabase-js';
+import{readFileSync,unlinkSync}from'node:fs';
+if(process.env.ALLOW_HOSTED_REHEARSAL_CHECK!=='1')throw new Error('Explicit hosted-test opt-in required');
+const s=JSON.parse(readFileSync('/tmp/speechprep-release-test.json','utf8'));
+if(s.url!=='https://newkdnxxgeeangtgvabn.supabase.co'||!/^release-check-[a-f0-9-]+@example\.com$/.test(s.email))throw new Error('Unexpected test state');
+const admin=createClient(s.url,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false}});
+function check(r){if(r.error)throw new Error(r.error.message);return r.data;}
+const user=check(await admin.auth.admin.getUserById(s.userId)).user;
+if(user.email!==s.email)throw new Error('Test user identity mismatch');
+const login=createClient(s.url,process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,{auth:{persistSession:false}});
+const session=check(await login.auth.signInWithPassword({email:s.email,password:s.password})).session;
+check(await admin.auth.admin.signOut(session.access_token,'global'));
+const objects=check(await admin.storage.from('recordings').list(s.userId,{limit:1000}));
+if(objects.length)check(await admin.storage.from('recordings').remove(objects.map(o=>`${s.userId}/${o.name}`)));
+check(await admin.from('sessions').delete().eq('user_id',s.userId));
+check(await admin.from('speeches').delete().eq('user_id',s.userId));
+check(await admin.auth.admin.deleteUser(s.userId));
+const remaining=check(await admin.from('profiles').select('id').eq('id',s.userId));
+if(remaining.length)throw new Error('Test profile was not removed');
+unlinkSync('/tmp/speechprep-release-test.json');console.log('Synthetic test account, sessions, scripts, audio and active refresh sessions removed.');

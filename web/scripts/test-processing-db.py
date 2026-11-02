@@ -107,6 +107,11 @@ with tempfile.TemporaryDirectory(prefix='speechprep-db-test-') as directory:
             leases=list(pool.map(lambda _:claim(sid),range(2)))
         check('concurrent claimers obtain exactly one lease',sum(bool(x) for x in leases)==1)
         token=next(x for x in leases if x)
+        for view in ('current_script', 'session_summaries', 'entitlements'):
+            check(f'{view} hides rows from anonymous callers', sql(f'SELECT count(*) FROM {view}', role='anon') == '0')
+            check(f'{view} hides other owners', sql(f"SELECT count(*) FROM {view} WHERE user_id <> {literal(other)}", role='authenticated', uid=other) == '0')
+            check(f'{view} retains owner reads', int(sql(f'SELECT count(*) FROM {view}', role='authenticated', uid=owner)) > 0)
+        check('anonymous cannot invoke session reaper', sql('SELECT public.reap_stuck_sessions()', role='anon', expect_error=True))
         check('owner sees own job',sql('SELECT count(*) FROM session_processing_jobs',role='authenticated',uid=owner)=='1')
         check('other user cannot see job',sql('SELECT count(*) FROM session_processing_jobs',role='authenticated',uid=other)=='0')
         check('anonymous cannot execute worker RPC',sql('SELECT * FROM claim_rehearsal()',role='anon',expect_error=True))
