@@ -24,8 +24,13 @@ load there either. The part that governs work in this repo:
   maintainable (written for the next agent reading cold), non-redundant (one home
   per fact), logical (invalid states unrepresentable), robust (validate at
   boundaries, never swallow errors).
-- The day's priorities live in Linear. A cloud session usually cannot read it, so
-  ask rather than guess at priority.
+- The day's priorities live on the **Vercel Board** (channels under
+  `project-factory/`), not Linear: tasks labeled `due=<today>` and `priority=`,
+  held for Gracie with `owner=gracie`, set each weekday morning by the daily
+  standup (Artygroup-OS `skills/daily-standup/SKILL.md`). Read them at the start
+  of a session; if the board is unreachable (a cloud session usually cannot),
+  ask rather than guess at priority. Linear is retired (2026-11-30): never file
+  or read work there.
 
 ## This repo uses pnpm
 
